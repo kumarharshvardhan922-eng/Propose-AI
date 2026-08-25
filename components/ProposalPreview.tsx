@@ -1,0 +1,611 @@
+'use client';
+
+import React, { useState } from 'react';
+import {
+  Download,
+  Check,
+  Save,
+  Copy,
+  Sparkles,
+  Edit3,
+  Calendar,
+  DollarSign,
+  Layers,
+  FileCheck,
+  Building2,
+  User,
+  ShieldAlert,
+  Printer,
+} from 'lucide-react';
+import { ProposalData, THEMES, ThemeType } from '@/lib/schema/proposal';
+
+interface ProposalPreviewProps {
+  proposal: ProposalData;
+  onUpdateProposal?: (updated: ProposalData) => void;
+  onSaved?: () => void;
+}
+
+export default function ProposalPreview({
+  proposal,
+  onUpdateProposal,
+  onSaved,
+}: ProposalPreviewProps) {
+  const [currentTheme, setCurrentTheme] = useState<ThemeType>('slate');
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isCopied, setIsCopied] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+
+  const theme = THEMES[currentTheme] || THEMES.slate;
+  const currencySymbol = proposal.pricingSummary.currency === 'USD' ? '$' : `${proposal.pricingSummary.currency} `;
+
+  // One-click PDF Export via Puppeteer Endpoint
+  const handleDownloadPDF = async () => {
+    try {
+      setIsExporting(true);
+      const res = await fetch('/api/proposals/export-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proposal,
+          theme: currentTheme,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'PDF generation failed');
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const cleanName = proposal.clientName.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+      a.download = `Proposal_${cleanName}_${Date.now()}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err: any) {
+      alert(`Export error: ${err.message}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Save Proposal to Database / Local Archive
+  const handleSaveToDashboard = async () => {
+    try {
+      setIsSaving(true);
+      const res = await fetch('/api/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientName: proposal.clientName,
+          proposalTitle: proposal.proposalTitle,
+          projectScope: proposal.projectScope.overview,
+          generatedJSON: proposal,
+          theme: currentTheme,
+        }),
+      });
+
+      if (res.ok) {
+        setSaveSuccess(true);
+        if (onSaved) onSaved();
+        setTimeout(() => setSaveSuccess(false), 2000);
+      }
+    } catch (err) {
+      console.error('Failed to save proposal:', err);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Copy raw JSON
+  const handleCopyJSON = () => {
+    navigator.clipboard.writeText(JSON.stringify(proposal, null, 2));
+    setIsCopied(true);
+    setTimeout(() => setIsCopied(false), 1500);
+  };
+
+  // Inline field updater
+  const updateField = (path: string, value: any) => {
+    if (!onUpdateProposal) return;
+    const cloned = JSON.parse(JSON.stringify(proposal));
+    const parts = path.split('.');
+    let target = cloned;
+    for (let i = 0; i < parts.length - 1; i++) {
+      target = target[parts[i]];
+    }
+    target[parts[parts.length - 1]] = value;
+
+    // Recalculate financial total if line items changed
+    if (path.startsWith('lineItems')) {
+      let subtotal = 0;
+      cloned.lineItems.forEach((item: any) => {
+        item.total = (item.quantity || 1) * (item.unitRate || 0);
+        subtotal += item.total;
+      });
+      cloned.pricingSummary.subtotal = subtotal;
+      cloned.pricingSummary.totalCost = subtotal - (cloned.pricingSummary.discount || 0) + (cloned.pricingSummary.tax || 0);
+      
+      // Update payment schedule
+      if (cloned.pricingSummary.paymentSchedule?.length === 2) {
+        const half = Math.round(cloned.pricingSummary.totalCost * 0.5);
+        cloned.pricingSummary.paymentSchedule[0].amount = half;
+        cloned.pricingSummary.paymentSchedule[1].amount = cloned.pricingSummary.totalCost - half;
+      }
+    }
+
+    onUpdateProposal(cloned);
+  };
+
+  const currentDate = new Date().toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  return (
+    <div className="w-full flex flex-col items-center">
+      
+      {/* Top Action Toolbar */}
+      <div className="w-full flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 p-3 rounded-2xl mb-4 shadow-sm">
+        
+        {/* Theme Picker */}
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold text-slate-500">Theme:</span>
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {(Object.keys(THEMES) as ThemeType[]).map((key) => {
+              const t = THEMES[key];
+              const isSelected = currentTheme === key;
+              return (
+                <button
+                  key={key}
+                  onClick={() => setCurrentTheme(key)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                    isSelected
+                      ? 'bg-white text-slate-900 shadow-xs ring-1 ring-blue-500/40 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                  }`}
+                  title={t.name}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shadow-xs"
+                    style={{ backgroundColor: t.primaryColor }}
+                  />
+                  <span className="capitalize">{t.name.split(' ')[0]}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsEditing(!isEditing)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+              isEditing
+                ? 'bg-blue-50 text-blue-700 border-blue-300 font-semibold'
+                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 shadow-xs'
+            }`}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>{isEditing ? 'Editing Mode' : 'Edit Live'}</span>
+          </button>
+
+          <button
+            onClick={handleCopyJSON}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-medium border border-slate-200 shadow-xs transition"
+            title="Copy structured OpenAI Zod JSON"
+          >
+            {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{isCopied ? 'Copied' : 'JSON'}</span>
+          </button>
+
+          <button
+            onClick={handleSaveToDashboard}
+            disabled={isSaving}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-medium border border-slate-200 shadow-xs transition"
+          >
+            {saveSuccess ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Saved!</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </>
+            )}
+          </button>
+
+          <button
+            onClick={handleDownloadPDF}
+            disabled={isExporting}
+            className="flex items-center gap-2 px-4 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 transition transform active:scale-95"
+          >
+            {isExporting ? (
+              <>
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                <span>Rendering PDF...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </>
+            )}
+          </button>
+        </div>
+
+      </div>
+
+      {/* Visual Live A4 Document Container */}
+      <div
+        className="w-full a4-document-preview rounded-xl p-8 sm:p-12 transition-all duration-300"
+        style={
+          {
+            '--primary': theme.primaryColor,
+            '--secondary': theme.secondaryColor,
+            '--accent-bg': theme.accentBg,
+            '--badge-bg': theme.badgeBg,
+            '--badge-text': theme.badgeText,
+            '--border': theme.borderColor,
+          } as React.CSSProperties
+        }
+      >
+
+        {/* Top Proposal Header */}
+        <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pb-6 border-b-2 border-[var(--primary)] mb-8">
+          <div className="flex-1">
+            <div className="inline-flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-[var(--primary)] mb-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-[var(--primary)]" />
+              {isEditing ? (
+                <input
+                  type="text"
+                  value={proposal.contractorName}
+                  onChange={(e) => updateField('contractorName', e.target.value)}
+                  className="border border-slate-300 rounded px-1.5 py-0.5 text-xs text-slate-800"
+                />
+              ) : (
+                <span>{proposal.contractorName}</span>
+              )}
+            </div>
+
+            {isEditing ? (
+              <textarea
+                value={proposal.proposalTitle}
+                onChange={(e) => updateField('proposalTitle', e.target.value)}
+                rows={2}
+                className="w-full font-display text-2xl sm:text-3xl font-extrabold text-slate-900 border border-slate-300 rounded p-1.5"
+              />
+            ) : (
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 leading-tight">
+                {proposal.proposalTitle}
+              </h1>
+            )}
+          </div>
+
+          <div className="text-right text-xs text-slate-500 space-y-1">
+            <span className="inline-block bg-[var(--badge-bg)] text-[var(--badge-text)] font-bold px-2.5 py-0.5 rounded-full text-[11px] mb-1">
+              CONFIDENTIAL PROPOSAL
+            </span>
+            <div><strong>Date:</strong> {currentDate}</div>
+            <div><strong>Estimated Schedule:</strong> {proposal.timelineWeeks} Weeks</div>
+            <div><strong>Valid For:</strong> 30 Days</div>
+          </div>
+        </div>
+
+        {/* Stakeholder Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8">
+          <div className="bg-[var(--accent-bg)] border border-[var(--border)] rounded-xl p-4">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--secondary)] mb-1">Prepared For</div>
+            {isEditing ? (
+              <div className="space-y-1">
+                <input
+                  type="text"
+                  value={proposal.clientName}
+                  onChange={(e) => updateField('clientName', e.target.value)}
+                  className="w-full font-bold text-sm text-slate-900 border border-slate-300 rounded px-2 py-0.5"
+                />
+                <input
+                  type="text"
+                  value={proposal.clientContactPerson || ''}
+                  placeholder="Contact Person"
+                  onChange={(e) => updateField('clientContactPerson', e.target.value)}
+                  className="w-full text-xs text-slate-700 border border-slate-300 rounded px-2 py-0.5"
+                />
+              </div>
+            ) : (
+              <>
+                <div className="font-bold text-base text-slate-900">{proposal.clientName}</div>
+                <div className="text-xs text-slate-600">{proposal.clientContactPerson || 'Primary Stakeholder'}</div>
+                {proposal.clientIndustry && (
+                  <div className="text-xs text-slate-500 mt-0.5">Industry: {proposal.clientIndustry}</div>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="bg-[var(--accent-bg)] border border-[var(--border)] rounded-xl p-4">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--secondary)] mb-1">Prepared By</div>
+            <div className="font-bold text-base text-slate-900">{proposal.contractorName}</div>
+            {isEditing ? (
+              <input
+                type="text"
+                value={proposal.contractorContact}
+                onChange={(e) => updateField('contractorContact', e.target.value)}
+                className="w-full text-xs text-slate-700 border border-slate-300 rounded px-2 py-0.5 mt-1"
+              />
+            ) : (
+              <div className="text-xs text-slate-600">{proposal.contractorContact}</div>
+            )}
+            <div className="text-xs text-slate-500">Solutions Engineering & Advisory</div>
+          </div>
+        </div>
+
+        {/* 1. Executive Summary */}
+        <div className="mb-8">
+          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
+            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+            1. Executive Summary
+          </h2>
+          {isEditing ? (
+            <textarea
+              value={proposal.executiveSummary}
+              onChange={(e) => updateField('executiveSummary', e.target.value)}
+              rows={5}
+              className="w-full text-xs text-slate-700 leading-relaxed border border-slate-300 rounded p-2"
+            />
+          ) : (
+            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line text-justify">
+              {proposal.executiveSummary}
+            </p>
+          )}
+        </div>
+
+        {/* 2. Scope & Deliverables */}
+        <div className="mb-8">
+          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
+            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+            2. Scope of Work & Deliverables
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed mb-3">
+            {proposal.projectScope.overview}
+          </p>
+
+          <div className="font-bold text-xs text-slate-900 mt-3 mb-2">Key Deliverables Included:</div>
+          <div className="grid grid-cols-1 gap-2">
+            {proposal.projectScope.deliverables.map((del, idx) => (
+              <div
+                key={idx}
+                className="flex items-start gap-2.5 text-xs text-slate-800 bg-slate-50 border-l-2 border-[var(--secondary)] p-2.5 rounded-r-lg"
+              >
+                <Check className="w-4 h-4 text-[var(--secondary)] shrink-0 mt-0.5" />
+                <span>{del}</span>
+              </div>
+            ))}
+          </div>
+
+          {proposal.projectScope.exclusions && proposal.projectScope.exclusions.length > 0 && (
+            <div className="mt-3.5 p-3 bg-amber-50/80 border border-amber-200/80 rounded-lg text-xs text-amber-900">
+              <strong className="block mb-1">Explicit Exclusions (Out of Scope):</strong>
+              <ul className="list-disc list-inside space-y-0.5 text-amber-800">
+                {proposal.projectScope.exclusions.map((ex, idx) => (
+                  <li key={idx}>{ex}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        {/* 3. Milestones Roadmap */}
+        <div className="mb-8">
+          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
+            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+            3. Project Schedule & Milestones ({proposal.timelineWeeks} Weeks Total)
+          </h2>
+          <div className="space-y-2.5">
+            {proposal.milestones.map((m, idx) => (
+              <div
+                key={idx}
+                className="flex items-start justify-between bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm"
+              >
+                <div className="flex-1">
+                  <div className="font-bold text-xs text-slate-900">{m.phase}</div>
+                  <ul className="mt-1 list-square list-inside text-[11.5px] text-slate-500 space-y-0.5">
+                    {m.deliverables.map((d, dIdx) => (
+                      <li key={dIdx}>{d}</li>
+                    ))}
+                  </ul>
+                </div>
+                <span className="bg-[var(--badge-bg)] text-[var(--badge-text)] text-[11px] font-bold px-2 py-0.5 rounded ml-3 shrink-0">
+                  {m.duration}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 4. Financial Investment & Pricing Table */}
+        <div className="mb-8">
+          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
+            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+            4. Investment & Pricing Breakdown
+          </h2>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl mb-4">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[var(--primary)] text-white uppercase text-[10.5px] tracking-wider">
+                <tr>
+                  <th className="py-2.5 px-3">Service / Component</th>
+                  <th className="py-2.5 px-3 text-center">Qty</th>
+                  <th className="py-2.5 px-3 text-right">Unit Rate</th>
+                  <th className="py-2.5 px-3 text-right">Total ({currencySymbol.trim()})</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {proposal.lineItems.map((item, idx) => (
+                  <tr key={idx} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
+                    <td className="py-3 px-3">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={item.title}
+                          onChange={(e) => updateField(`lineItems.${idx}.title`, e.target.value)}
+                          className="w-full font-bold text-xs text-slate-900 border border-slate-300 rounded px-1.5 py-0.5 mb-1"
+                        />
+                      ) : (
+                        <div className="font-bold text-xs text-slate-900">{item.title}</div>
+                      )}
+                      <div className="text-[11px] text-slate-500">{item.description}</div>
+                    </td>
+                    <td className="py-3 px-3 text-center text-slate-600">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          value={item.quantity}
+                          onChange={(e) => updateField(`lineItems.${idx}.quantity`, parseInt(e.target.value) || 1)}
+                          className="w-12 text-center border border-slate-300 rounded px-1 py-0.5 text-xs"
+                        />
+                      ) : (
+                        item.quantity
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-right text-slate-600">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          value={item.unitRate}
+                          onChange={(e) => updateField(`lineItems.${idx}.unitRate`, parseFloat(e.target.value) || 0)}
+                          className="w-20 text-right border border-slate-300 rounded px-1 py-0.5 text-xs"
+                        />
+                      ) : (
+                        `${currencySymbol}${item.unitRate.toLocaleString()}`
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-right font-bold text-slate-900">
+                      {currencySymbol}{item.total.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Subtotal & Total Box */}
+          <div className="flex justify-end">
+            <div className="w-72 bg-[var(--accent-bg)] border border-[var(--border)] rounded-xl p-3.5 space-y-1.5">
+              <div className="flex justify-between text-xs text-slate-600">
+                <span>Subtotal:</span>
+                <span>{currencySymbol}{proposal.pricingSummary.subtotal.toLocaleString()}</span>
+              </div>
+              {proposal.pricingSummary.discount > 0 && (
+                <div className="flex justify-between text-xs text-emerald-600 font-medium">
+                  <span>Discount:</span>
+                  <span>-{currencySymbol}{proposal.pricingSummary.discount.toLocaleString()}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-base font-extrabold text-[var(--primary)] pt-2 border-t-2 border-[var(--border)]">
+                <span>Total Investment:</span>
+                <span>{currencySymbol}{proposal.pricingSummary.totalCost.toLocaleString()}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 5. Payment Schedule */}
+        {proposal.pricingSummary.paymentSchedule && proposal.pricingSummary.paymentSchedule.length > 0 && (
+          <div className="mb-8">
+            <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
+              <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+              5. Payment Schedule
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {proposal.pricingSummary.paymentSchedule.map((ps, idx) => (
+                <div key={idx} className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div className="font-bold text-xs text-slate-900">{ps.milestone} ({ps.percentage}%)</div>
+                  <div className="text-base font-extrabold text-[var(--primary)] my-0.5">
+                    {currencySymbol}{ps.amount.toLocaleString()}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{ps.dueUpon}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ROI Pitch */}
+        {proposal.roiPitch && (
+          <div className="mb-8 p-4 bg-gradient-to-r from-[var(--accent-bg)] to-white border border-[var(--border)] rounded-xl">
+            <div className="font-bold text-xs text-[var(--primary)] flex items-center gap-1.5 mb-1">
+              <Sparkles className="w-4 h-4 text-[var(--secondary)]" />
+              <span>Expected Business Return on Investment (ROI)</span>
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {proposal.roiPitch}
+            </p>
+          </div>
+        )}
+
+        {/* 6. Terms & Agreement */}
+        <div className="mb-8">
+          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
+            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+            6. Terms & Commercial Agreement
+          </h2>
+          <ul className="list-disc list-inside space-y-1 text-[11.5px] text-slate-600">
+            {proposal.termsAndConditions.map((term, idx) => (
+              <li key={idx}>{term}</li>
+            ))}
+          </ul>
+        </div>
+
+        {/* 7. Sign-off */}
+        <div className="pt-4 border-t border-slate-200">
+          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 mb-2">
+            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+            7. Acceptance & Authorization
+          </h2>
+          <p className="text-xs text-slate-600 mb-4">{proposal.callToAction}</p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 mt-4">
+            <div className="border border-dashed border-slate-300 rounded-xl p-4 bg-slate-50/50">
+              <div className="text-xs font-bold text-slate-800 mb-6">Client Acceptance ({proposal.clientName})</div>
+              <div className="border-b border-slate-400 pb-1 text-[11px] text-slate-500 mb-2">
+                Authorized Signature:
+              </div>
+              <div className="border-b border-slate-400 pb-1 text-[11px] text-slate-500 mb-2">
+                Printed Name:
+              </div>
+              <div className="flex justify-between text-[10.5px] text-slate-500">
+                <span>Title:</span>
+                <span>Date: ____ / ____ / 2026</span>
+              </div>
+            </div>
+
+            <div className="border border-dashed border-slate-300 rounded-xl p-4 bg-slate-50/50">
+              <div className="text-xs font-bold text-slate-800 mb-6">Contractor Acceptance ({proposal.contractorName})</div>
+              <div className="border-b border-slate-400 pb-1 text-[11px] text-slate-800 font-semibold mb-2">
+                Authorized Signature: <span className="font-serif italic text-blue-900">{proposal.contractorName}</span>
+              </div>
+              <div className="border-b border-slate-400 pb-1 text-[11px] text-slate-500 mb-2">
+                Printed Name: Lead Representative
+              </div>
+              <div className="flex justify-between text-[10.5px] text-slate-500">
+                <span>Status: Approved</span>
+                <span>Date: {currentDate}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  );
+}
