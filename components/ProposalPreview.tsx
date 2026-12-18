@@ -16,26 +16,62 @@ import {
   User,
   ShieldAlert,
   Printer,
+  Share2,
+  ExternalLink,
+  Lock,
+  CreditCard,
+  X,
+  MessageCircle,
+  BookmarkPlus,
+  Library,
 } from 'lucide-react';
 import { ProposalData, THEMES, ThemeType } from '@/lib/schema/proposal';
+import { recalculateProposalData } from '@/lib/pricing/calculate';
 
 interface ProposalPreviewProps {
   proposal: ProposalData;
   onUpdateProposal?: (updated: ProposalData) => void;
   onSaved?: () => void;
+  defaultTheme?: ThemeType;
+  defaultPaymentLink?: string;
+  onOpenServiceLibrary?: () => void;
+  onSaveLineItemToLibrary?: (item: ProposalData['lineItems'][number]) => void;
 }
 
 export default function ProposalPreview({
   proposal,
   onUpdateProposal,
   onSaved,
+  defaultTheme = 'slate',
+  defaultPaymentLink = '',
+  onOpenServiceLibrary,
+  onSaveLineItemToLibrary,
 }: ProposalPreviewProps) {
-  const [currentTheme, setCurrentTheme] = useState<ThemeType>('slate');
+  const [currentTheme, setCurrentTheme] = useState<ThemeType>(defaultTheme);
   const [isExporting, setIsExporting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [savedProposalId, setSavedProposalId] = useState<string | null>(null);
+  const [publishedSlug, setPublishedSlug] = useState<string | null>(null);
+  const [isPublishOpen, setIsPublishOpen] = useState(false);
+  const [paymentLinkUrl, setPaymentLinkUrl] = useState(defaultPaymentLink);
+  const [accessPin, setAccessPin] = useState('');
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [savedBlockIdx, setSavedBlockIdx] = useState<number | null>(null);
+
+  React.useEffect(() => {
+    setCurrentTheme(defaultTheme);
+  }, [defaultTheme]);
+
+  React.useEffect(() => {
+    if (defaultPaymentLink && !paymentLinkUrl) {
+      setPaymentLinkUrl(defaultPaymentLink);
+    }
+  }, [defaultPaymentLink, paymentLinkUrl]);
 
   const theme = THEMES[currentTheme] || THEMES.slate;
   const currencySymbol = proposal.pricingSummary.currency === 'USD' ? '$' : `${proposal.pricingSummary.currency} `;
@@ -92,6 +128,9 @@ export default function ProposalPreview({
       });
 
       if (res.ok) {
+        const saved = await res.json();
+        if (saved?.proposal?._id) setSavedProposalId(saved.proposal._id);
+        if (saved?.proposal?.slug) setPublishedSlug(saved.proposal.slug);
         setSaveSuccess(true);
         if (onSaved) onSaved();
         setTimeout(() => setSaveSuccess(false), 2000);
@@ -101,6 +140,84 @@ export default function ProposalPreview({
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handlePublishAndShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPublishError(null);
+    setIsPublishing(true);
+
+    try {
+      const cleanPaymentUrl = paymentLinkUrl.trim() || null;
+      const cleanPin = accessPin.trim() || null;
+
+      let targetId = savedProposalId;
+      let targetSlug = publishedSlug;
+
+      if (!targetId) {
+        const createRes = await fetch('/api/proposals', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientName: proposal.clientName,
+            proposalTitle: proposal.proposalTitle,
+            projectScope: proposal.projectScope.overview,
+            generatedJSON: proposal,
+            theme: currentTheme,
+            isPublished: true,
+            status: 'sent',
+            paymentLinkUrl: cleanPaymentUrl,
+          }),
+        });
+        const createData = await createRes.json();
+        if (!createRes.ok) {
+          throw new Error(createData.error || 'Failed to save proposal for publishing.');
+        }
+        targetId = createData.proposal._id;
+        targetSlug = createData.proposal.slug;
+        setSavedProposalId(targetId);
+        setPublishedSlug(targetSlug);
+      }
+
+      const patchRes = await fetch(`/api/proposals/${targetId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          generatedJSON: proposal,
+          theme: currentTheme,
+          isPublished: true,
+          status: 'sent',
+          paymentLinkUrl: cleanPaymentUrl,
+          ...(cleanPin ? { accessPin: cleanPin } : {}),
+        }),
+      });
+      const patchData = await patchRes.json();
+      if (!patchRes.ok) {
+        throw new Error(patchData.error || 'Failed to publish proposal.');
+      }
+      if (patchData?.proposal?.slug) {
+        setPublishedSlug(patchData.proposal.slug);
+      }
+      if (onSaved) onSaved();
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : 'Unable to publish proposal.');
+    } finally {
+      setIsPublishing(false);
+    }
+  };
+
+  const liveShareUrl =
+    typeof window !== 'undefined' && publishedSlug
+      ? `${window.location.origin}/p/${publishedSlug}`
+      : publishedSlug
+      ? `/p/${publishedSlug}`
+      : '';
+
+  const handleCopyShareUrl = () => {
+    if (!liveShareUrl) return;
+    navigator.clipboard.writeText(liveShareUrl);
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 1800);
   };
 
   // Copy raw JSON
@@ -113,33 +230,37 @@ export default function ProposalPreview({
   // Inline field updater
   const updateField = (path: string, value: any) => {
     if (!onUpdateProposal) return;
-    const cloned = JSON.parse(JSON.stringify(proposal));
+    let cloned: ProposalData = JSON.parse(JSON.stringify(proposal));
     const parts = path.split('.');
-    let target = cloned;
+    let target: any = cloned;
     for (let i = 0; i < parts.length - 1; i++) {
       target = target[parts[i]];
     }
     target[parts[parts.length - 1]] = value;
 
-    // Recalculate financial total if line items changed
-    if (path.startsWith('lineItems')) {
-      let subtotal = 0;
-      cloned.lineItems.forEach((item: any) => {
-        item.total = (item.quantity || 1) * (item.unitRate || 0);
-        subtotal += item.total;
-      });
-      cloned.pricingSummary.subtotal = subtotal;
-      cloned.pricingSummary.totalCost = subtotal - (cloned.pricingSummary.discount || 0) + (cloned.pricingSummary.tax || 0);
-      
-      // Update payment schedule
-      if (cloned.pricingSummary.paymentSchedule?.length === 2) {
-        const half = Math.round(cloned.pricingSummary.totalCost * 0.5);
-        cloned.pricingSummary.paymentSchedule[0].amount = half;
-        cloned.pricingSummary.paymentSchedule[1].amount = cloned.pricingSummary.totalCost - half;
-      }
+    // Recalculate financials deterministically whenever line items or pricing summary change
+    if (path.startsWith('lineItems') || path.startsWith('pricingSummary')) {
+      cloned = recalculateProposalData(cloned);
     }
 
     onUpdateProposal(cloned);
+  };
+
+  const handleTaxRateToggle = (ratePercent: number, label: string) => {
+    if (!onUpdateProposal) return;
+    const cloned: ProposalData = JSON.parse(JSON.stringify(proposal));
+    cloned.pricingSummary.taxRatePercent = ratePercent;
+    cloned.pricingSummary.taxLabel = label;
+    onUpdateProposal(recalculateProposalData(cloned));
+  };
+
+  const handleToggleOptionalSelected = (idx: number) => {
+    if (!onUpdateProposal) return;
+    const cloned: ProposalData = JSON.parse(JSON.stringify(proposal));
+    const item = cloned.lineItems[idx];
+    if (!item) return;
+    item.selected = !(item.selected === true);
+    onUpdateProposal(recalculateProposalData(cloned));
   };
 
   const currentDate = new Date().toLocaleDateString('en-US', {
@@ -222,6 +343,14 @@ export default function ProposalPreview({
                 <span>Save</span>
               </>
             )}
+          </button>
+
+          <button
+            onClick={() => setIsPublishOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Publish &amp; Share</span>
           </button>
 
           <button
@@ -434,10 +563,22 @@ export default function ProposalPreview({
 
         {/* 4. Financial Investment & Pricing Table */}
         <div className="mb-8">
-          <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2 pb-1.5 border-b border-slate-200 mb-3">
-            <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
-            4. Investment & Pricing Breakdown
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200 mb-3">
+            <h2 className="font-display text-base font-bold text-[var(--primary)] flex items-center gap-2">
+              <span className="w-1.5 h-4 bg-[var(--primary)] rounded-full" />
+              4. Investment &amp; Pricing Breakdown
+            </h2>
+            {onOpenServiceLibrary && (
+              <button
+                type="button"
+                onClick={onOpenServiceLibrary}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition"
+              >
+                <Library className="w-3.5 h-3.5" />
+                <span>Insert from Library</span>
+              </button>
+            )}
+          </div>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl mb-4">
             <table className="w-full text-left text-xs">
@@ -450,28 +591,63 @@ export default function ProposalPreview({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {proposal.lineItems.map((item, idx) => (
-                  <tr key={idx} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
+                {proposal.lineItems.map((item, idx) => {
+                  const isExcludedOptional = item.optional === true && item.selected !== true;
+                  return (
+                  <tr
+                    key={idx}
+                    className={`${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'} ${
+                      isExcludedOptional ? 'opacity-55' : ''
+                    }`}
+                  >
                     <td className="py-3 px-3">
-                      {isEditing ? (
-                        <input
-                          type="text"
-                          value={item.title}
-                          onChange={(e) => updateField(`lineItems.${idx}.title`, e.target.value)}
-                          className="w-full font-bold text-xs text-slate-900 border border-slate-300 rounded px-1.5 py-0.5 mb-1"
-                        />
-                      ) : (
-                        <div className="font-bold text-xs text-slate-900">{item.title}</div>
-                      )}
-                      <div className="text-[11px] text-slate-500">{item.description}</div>
+                      <div className="flex items-start gap-2">
+                        {(item.optional === true || isEditing) && onUpdateProposal && (
+                          <input
+                            type="checkbox"
+                            checked={item.optional !== true || item.selected === true}
+                            onChange={() => {
+                              if (item.optional !== true) {
+                                updateField(`lineItems.${idx}.optional`, true);
+                                updateField(`lineItems.${idx}.selected`, false);
+                              } else {
+                                handleToggleOptionalSelected(idx);
+                              }
+                            }}
+                            title={item.optional ? 'Toggle optional add-on' : 'Mark as optional add-on'}
+                            className="mt-1 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          />
+                        )}
+                        <div className="flex-1">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={item.title}
+                              onChange={(e) => updateField(`lineItems.${idx}.title`, e.target.value)}
+                              className="w-full font-bold text-xs text-slate-900 border border-slate-300 rounded px-1.5 py-0.5 mb-1"
+                            />
+                          ) : (
+                            <div className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                              <span>{item.title}</span>
+                              {item.optional === true && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                  {item.selected ? 'Optional (Included)' : 'Optional Add-on'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-500">{item.description}</div>
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3 px-3 text-center text-slate-600">
                       {isEditing ? (
                         <input
                           type="number"
+                          min={0}
                           value={item.quantity}
-                          onChange={(e) => updateField(`lineItems.${idx}.quantity`, parseInt(e.target.value) || 1)}
-                          className="w-12 text-center border border-slate-300 rounded px-1 py-0.5 text-xs"
+                          onChange={(e) => updateField(`lineItems.${idx}.quantity`, Math.max(0, parseFloat(e.target.value) || 0))}
+                          className="w-14 text-center border border-slate-300 rounded px-1 py-0.5 text-xs"
                         />
                       ) : (
                         item.quantity
@@ -481,25 +657,74 @@ export default function ProposalPreview({
                       {isEditing ? (
                         <input
                           type="number"
+                          min={0}
                           value={item.unitRate}
-                          onChange={(e) => updateField(`lineItems.${idx}.unitRate`, parseFloat(e.target.value) || 0)}
+                          onChange={(e) => updateField(`lineItems.${idx}.unitRate`, Math.max(0, parseFloat(e.target.value) || 0))}
                           className="w-20 text-right border border-slate-300 rounded px-1 py-0.5 text-xs"
                         />
                       ) : (
                         `${currencySymbol}${item.unitRate.toLocaleString()}`
                       )}
                     </td>
-                    <td className="py-3 px-3 text-right font-bold text-slate-900">
-                      {currencySymbol}{item.total.toLocaleString()}
+                    <td className={`py-3 px-3 text-right font-bold ${isExcludedOptional ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        <span>{currencySymbol}{item.total.toLocaleString()}</span>
+                        {onSaveLineItemToLibrary && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSaveLineItemToLibrary(item);
+                              setSavedBlockIdx(idx);
+                              setTimeout(() => setSavedBlockIdx(null), 1500);
+                            }}
+                            title="Save to Service Library"
+                            className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-blue-600 transition"
+                          >
+                            {savedBlockIdx === idx ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <BookmarkPlus className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
 
           {/* Subtotal & Total Box */}
-          <div className="flex justify-end">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            {onUpdateProposal && (
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span className="font-semibold text-slate-500 mr-1">Tax Mode:</span>
+                <button
+                  type="button"
+                  onClick={() => handleTaxRateToggle(0, 'Tax')}
+                  className={`px-2.5 py-1 rounded-lg border font-medium transition ${
+                    (proposal.pricingSummary.taxRatePercent ?? 0) === 0
+                      ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  0% (No Tax)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTaxRateToggle(18, 'GST')}
+                  className={`px-2.5 py-1 rounded-lg border font-medium transition ${
+                    proposal.pricingSummary.taxRatePercent === 18
+                      ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  18% GST
+                </button>
+              </div>
+            )}
             <div className="w-72 bg-[var(--accent-bg)] border border-[var(--border)] rounded-xl p-3.5 space-y-1.5">
               <div className="flex justify-between text-xs text-slate-600">
                 <span>Subtotal:</span>
@@ -509,6 +734,18 @@ export default function ProposalPreview({
                 <div className="flex justify-between text-xs text-emerald-600 font-medium">
                   <span>Discount:</span>
                   <span>-{currencySymbol}{proposal.pricingSummary.discount.toLocaleString()}</span>
+                </div>
+              )}
+              {(proposal.pricingSummary.taxAmount ?? proposal.pricingSummary.tax) > 0 && (
+                <div className="flex justify-between text-xs text-slate-600">
+                  <span>
+                    {proposal.pricingSummary.taxLabel || 'Tax'}
+                    {proposal.pricingSummary.taxRatePercent ? ` (${proposal.pricingSummary.taxRatePercent}%)` : ''}:
+                  </span>
+                  <span>
+                    {currencySymbol}
+                    {(proposal.pricingSummary.taxAmount ?? proposal.pricingSummary.tax).toLocaleString()}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between text-base font-extrabold text-[var(--primary)] pt-2 border-t-2 border-[var(--border)]">
@@ -547,9 +784,18 @@ export default function ProposalPreview({
               <Sparkles className="w-4 h-4 text-[var(--secondary)]" />
               <span>Expected Business Return on Investment (ROI)</span>
             </div>
-            <p className="text-xs text-slate-700 leading-relaxed">
-              {proposal.roiPitch}
-            </p>
+            {isEditing ? (
+              <textarea
+                value={proposal.roiPitch}
+                onChange={(e) => updateField('roiPitch', e.target.value)}
+                rows={3}
+                className="w-full text-xs text-slate-700 leading-relaxed border border-slate-300 rounded p-2"
+              />
+            ) : (
+              <p className="text-xs text-slate-700 leading-relaxed">
+                {proposal.roiPitch}
+              </p>
+            )}
           </div>
         )}
 
@@ -606,6 +852,122 @@ export default function ProposalPreview({
         </div>
 
       </div>
+
+      {/* Publish & Share Drawer Modal */}
+      {isPublishOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-extrabold text-slate-900">
+                Publish &amp; Share Proposal
+              </h3>
+              <button
+                onClick={() => setIsPublishOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {publishError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+                {publishError}
+              </div>
+            )}
+
+            <form onSubmit={handlePublishAndShare} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Advance Payment Link (Optional, https://)</span>
+                </label>
+                <input
+                  type="url"
+                  value={paymentLinkUrl}
+                  onChange={(e) => setPaymentLinkUrl(e.target.value)}
+                  placeholder="https://rzp.io/l/... or https://buy.stripe.com/..."
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Client Access PIN (Optional, 4–6 digits)</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{4,6}"
+                  maxLength={6}
+                  value={accessPin}
+                  onChange={(e) => setAccessPin(e.target.value)}
+                  placeholder="Leave blank for open link"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isPublishing}
+                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition disabled:opacity-70"
+              >
+                {isPublishing
+                  ? 'Publishing...'
+                  : publishedSlug
+                  ? 'Update Published Link'
+                  : 'Publish & Generate Live Link'}
+              </button>
+            </form>
+
+            {publishedSlug && (
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  Live Client Link:
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={liveShareUrl}
+                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyShareUrl}
+                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 border border-slate-200"
+                  >
+                    {linkCopied ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <a
+                    href={`/p/${publishedSlug}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Preview</span>
+                  </a>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      `Hi ${proposal.clientName}, here is your interactive proposal "${proposal.proposalTitle}": ${liveShareUrl}`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Share on WhatsApp</span>
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

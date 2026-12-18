@@ -1,9 +1,13 @@
 import mongoose, { Schema, Document, Model } from 'mongoose';
+import type { UserPlan } from '@/lib/security/quotas';
 
 export interface IUser extends Document {
   email: string;
-  name?: string;
-  subscriptionTier: 'free' | 'pro';
+  passwordHash: string;
+  name: string;
+  plan: UserPlan;
+  monthlyGenerationsUsed: number;
+  quotaResetAt: Date;
   lemonSqueezyCustomerId?: string;
   lemonSqueezySubscriptionId?: string;
   createdAt: Date;
@@ -12,9 +16,16 @@ export interface IUser extends Document {
 
 const userSchema = new Schema<IUser>(
   {
-    email: { type: String, required: true, unique: true },
-    name: { type: String },
-    subscriptionTier: { type: String, enum: ['free', 'pro'], default: 'free' },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    passwordHash: { type: String, required: true },
+    name: { type: String, required: true, trim: true },
+    plan: {
+      type: String,
+      enum: ['free', 'starter', 'agency', 'scale'],
+      default: 'free',
+    },
+    monthlyGenerationsUsed: { type: Number, default: 0 },
+    quotaResetAt: { type: Date, default: () => new Date() },
     lemonSqueezyCustomerId: { type: String },
     lemonSqueezySubscriptionId: { type: String },
   },
