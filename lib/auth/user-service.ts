@@ -167,6 +167,21 @@ export async function verifyUserPassword(
   return bcrypt.compare(password, passwordHash);
 }
 
+export async function updateUserPassword(
+  userId: string,
+  newPassword: string
+): Promise<void> {
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  const dbStatus = await connectToDatabase();
+
+  if (dbStatus.isConnected) {
+    await User.findByIdAndUpdate(userId, { passwordHash });
+    return;
+  }
+
+  localUserStore.updateById(userId, { passwordHash });
+}
+
 export async function getSafeUserProfileById(
   userId: string
 ): Promise<SafeUserProfile | null> {

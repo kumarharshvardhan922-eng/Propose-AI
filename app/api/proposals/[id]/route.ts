@@ -7,7 +7,10 @@ import {
   localStore,
 } from '@/lib/db/connect';
 import { Proposal } from '@/lib/db/models/Proposal';
-import { hashAccessPin } from '@/lib/proposals/public-helpers';
+import {
+  hashAccessPin,
+  hasDisallowedApprovedMutation,
+} from '@/lib/proposals/public-helpers';
 import { ProposalSchema } from '@/lib/schema/proposal';
 
 const UpdateProposalSchema = z.object({
@@ -118,6 +121,13 @@ export async function PATCH(
         return NextResponse.json({ error: 'Proposal not found' }, { status: 404 });
       }
 
+      if (hasDisallowedApprovedMutation(existing.status, parsed.data)) {
+        return NextResponse.json(
+          { error: 'APPROVED_PROPOSAL_IMMUTABLE' },
+          { status: 409 }
+        );
+      }
+
       const nextJSON = restUpdates.generatedJSON ?? existing.generatedJSON;
       const nextTheme = restUpdates.theme ?? existing.theme ?? 'slate';
       const versionHash = computeVersionHash(nextJSON, nextTheme);
@@ -148,6 +158,13 @@ export async function PATCH(
     const existingLocal = localStore.getById(id, auth.session.userId);
     if (!existingLocal) {
       return NextResponse.json({ error: 'Proposal not found' }, { status: 404 });
+    }
+
+    if (hasDisallowedApprovedMutation(existingLocal.status, parsed.data)) {
+      return NextResponse.json(
+        { error: 'APPROVED_PROPOSAL_IMMUTABLE' },
+        { status: 409 }
+      );
     }
 
     const nextJSON = restUpdates.generatedJSON ?? existingLocal.generatedJSON;

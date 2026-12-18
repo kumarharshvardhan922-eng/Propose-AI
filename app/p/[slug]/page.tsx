@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import PublicProposalViewer from '@/components/PublicProposalViewer';
+import { getSession } from '@/lib/auth/session';
 import {
   findPublishedProposalBySlug,
   hasValidPinAccess,
@@ -51,6 +52,8 @@ export default async function PublicProposalPage({
   }
 
   const { record } = found;
+  const session = await getSession();
+  const isOwnerPreview = Boolean(session?.userId && session.userId === record.userId);
   const unlocked = await hasValidPinAccess(slug, record.accessPinHash);
 
   if (!unlocked) {
@@ -58,6 +61,7 @@ export default async function PublicProposalPage({
       <PublicProposalViewer
         slug={slug}
         initialLocked={true}
+        isOwnerPreview={isOwnerPreview}
         lockedMeta={{
           proposalTitle: record.proposalTitle,
           contractorName: record.generatedJSON?.contractorName || 'Agency',
@@ -71,6 +75,7 @@ export default async function PublicProposalPage({
     <PublicProposalViewer
       slug={slug}
       initialLocked={false}
+      isOwnerPreview={isOwnerPreview}
       initialProposal={stripPrivateProposalFields(record)}
     />
   );

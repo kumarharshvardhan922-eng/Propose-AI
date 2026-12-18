@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { attachSessionCookie, signSessionToken } from '@/lib/auth/session';
 import { createUserAccount, findUserByEmail } from '@/lib/auth/user-service';
+import { isDisposableEmail } from '@/lib/security/disposable-email';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
 const RegisterSchema = z.object({
@@ -34,6 +35,13 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Invalid registration input.' },
+        { status: 400 }
+      );
+    }
+
+    if (isDisposableEmail(parsed.data.email)) {
+      return NextResponse.json(
+        { error: 'Please use a permanent work or personal email address (disposable emails are not allowed).' },
         { status: 400 }
       );
     }

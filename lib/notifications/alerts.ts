@@ -153,3 +153,26 @@ export async function sendProposalApprovedAlert(input: {
     consoleSummary: `APPROVED | ${input.signerName} <${input.signerEmail}> approved "${input.proposalTitle}" (${input.totalFormatted})`,
   });
 }
+
+export async function sendPasswordResetEmail(input: {
+  email: string;
+  resetUrl: string;
+}): Promise<void> {
+  await dispatchAlerts({
+    ownerEmail: input.email,
+    subject: 'Reset your ProposeAI password',
+    htmlBody: `
+      <div style="font-family: sans-serif; line-height: 1.5; color: #1e293b;">
+        <h2>Password Reset Request</h2>
+        <p>Click the button below to reset your password. This link expires in 15 minutes.</p>
+        <p><a href="${escapeHtml(input.resetUrl)}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;">Reset Password</a></p>
+        <p style="font-size:12px;color:#64748b;">If you did not request this, you can safely ignore this email.</p>
+      </div>
+    `,
+    webhookPayload: {
+      event: 'auth.password_reset',
+      email: input.email,
+    },
+    consoleSummary: `PASSWORD RESET | ${input.email} -> ${input.resetUrl}`,
+  });
+}

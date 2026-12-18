@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAuth } from '@/lib/auth/session';
+import { findUserById } from '@/lib/auth/user-service';
+import { FREE_TIER_LIMITS } from '@/lib/billing/plans';
 import {
   getAgencyProfileForUser,
   upsertAgencyProfileForUser,
@@ -63,6 +65,18 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Invalid agency profile payload.' },
         { status: 400 }
+      );
+    }
+
+    const user = await findUserById(auth.session.userId);
+    const plan = user?.plan || auth.session.plan || 'free';
+    if (plan === 'free' && parsed.data.caseStudies.length > FREE_TIER_LIMITS.maxCaseStudies) {
+      return NextResponse.json(
+        {
+          error: 'PLAN_LIMIT_REACHED',
+          message: `Free plan supports up to ${FREE_TIER_LIMITS.maxCaseStudies} case studies. Upgrade to add more.`,
+        },
+        { status: 402 }
       );
     }
 
