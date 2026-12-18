@@ -1,20 +1,26 @@
-import bcrypt from 'bcryptjs';
 import {
   connectToDatabase,
-  localUserStore,
+  localAgencyProfileStore,
   localAiUsageStore,
+  localServiceBlockStore,
+  localStore,
+  localUserStore,
 } from '@/lib/db/connect';
-import { User } from '@/lib/db/models/User';
+import { AgencyProfile } from '@/lib/db/models/AgencyProfile';
 import { AiUsageLog } from '@/lib/db/models/AiUsageLog';
+import { Proposal } from '@/lib/db/models/Proposal';
+import { ServiceBlock } from '@/lib/db/models/ServiceBlock';
+import { User } from '@/lib/db/models/User';
 import {
   evaluateQuota,
   getNextMonthResetDate,
-  type UserPlan,
   type QuotaCheckResult,
+  type UserPlan,
 } from '@/lib/security/quotas';
 
 export interface SafeUserProfile {
   id: string;
+  userId: string;
   email: string;
   name: string;
   plan: UserPlan;
@@ -25,12 +31,20 @@ export interface SafeUserProfile {
 
 interface InternalUserRecord {
   id: string;
+  userId: string;
   email: string;
-  passwordHash: string;
   name: string;
   plan: UserPlan;
   monthlyGenerationsUsed: number;
   quotaResetAt: Date | string;
+}
+
+export class DatabaseConnectionError extends Error {
+  code = 'DB_CONNECTION_ERROR';
+  constructor(message = 'Database connection failed.') {
+    super(message);
+    this.name = 'DatabaseConnectionError';
+  }
 }
 
 function toSafeUserProfile(user: InternalUserRecord): SafeUserProfile {
@@ -41,7 +55,8 @@ function toSafeUserProfile(user: InternalUserRecord): SafeUserProfile {
   });
 
   return {
-    id: user.id,
+    id: user.userId,
+    userId: user.userId,
     email: user.email,
     name: user.name,
     plan: user.plan,
@@ -49,14 +64,6 @@ function toSafeUserProfile(user: InternalUserRecord): SafeUserProfile {
     quotaResetAt: quota.nextResetAt.toISOString(),
     quota,
   };
-}
-
-export class DatabaseConnectionError extends Error {
-  code = 'DB_CONNECTION_ERROR';
-  constructor(message = 'Database connection failed.') {
-    super(message);
-    this.name = 'DatabaseConnectionError';
-  }
 }
 
 export async function findUserByEmail(email: string): Promise<InternalUserRecord | null> {
@@ -72,10 +79,11 @@ export async function findUserByEmail(email: string): Promise<InternalUserRecord
   if (dbStatus.isConnected) {
     const doc = await User.findOne({ email: normalized }).lean();
     if (!doc) return null;
+    const uid = doc.userId || String(doc._id);
     return {
-      id: String(doc._id),
+      id: uid,
+      userId: uid,
       email: doc.email,
-      passwordHash: doc.passwordHash,
       name: doc.name,
       plan: doc.plan || 'free',
       monthlyGenerationsUsed: doc.monthlyGenerationsUsed || 0,
@@ -86,9 +94,9 @@ export async function findUserByEmail(email: string): Promise<InternalUserRecord
   const local = localUserStore.findByEmail(normalized);
   if (!local) return null;
   return {
-    id: local._id,
+    id: local.userId,
+    userId: local.userId,
     email: local.email,
-    passwordHash: local.passwordHash,
     name: local.name,
     plan: local.plan,
     monthlyGenerationsUsed: local.monthlyGenerationsUsed,
@@ -100,12 +108,15 @@ export async function findUserById(userId: string): Promise<InternalUserRecord |
   const dbStatus = await connectToDatabase();
 
   if (dbStatus.isConnected) {
-    const doc = await User.findById(userId).lean();
+    const doc = await User.findOne({
+      $or: [{ userId }, { clerkId: userId }],
+    }).lean();
     if (!doc) return null;
+    const uid = doc.userId || String(doc._id);
     return {
-      id: String(doc._id),
+      id: uid,
+      userId: uid,
       email: doc.email,
-      passwordHash: doc.passwordHash,
       name: doc.name,
       plan: doc.plan || 'free',
       monthlyGenerationsUsed: doc.monthlyGenerationsUsed || 0,
@@ -116,9 +127,9 @@ export async function findUserById(userId: string): Promise<InternalUserRecord |
   const local = localUserStore.findById(userId);
   if (!local) return null;
   return {
-    id: local._id,
+    id: local.userId,
+    userId: local.userId,
     email: local.email,
-    passwordHash: local.passwordHash,
     name: local.name,
     plan: local.plan,
     monthlyGenerationsUsed: local.monthlyGenerationsUsed,
@@ -126,80 +137,84 @@ export async function findUserById(userId: string): Promise<InternalUserRecord |
   };
 }
 
-export async function createUserAccount(input: {
-  email: string;
-  password: string;
-  name: string;
-}): Promise<SafeUserProfile> {
-  const passwordHash = await bcrypt.hash(input.password, 10);
+export async function getOrCreateBillingUser(
+  clerkUserId: string,
+  email: string,
+  name: string
+): Promise<SafeUserProfile> {
   const nextReset = getNextMonthResetDate();
   const dbStatus = await connectToDatabase();
 
-  if (dbStatus.configured && !dbStatus.isConnected) {
-    throw new DatabaseConnectionError(
-      `Database connection failed (${dbStatus.errorCode || 'unreachable'}).`
-    );
-  }
-
   if (dbStatus.isConnected) {
-    const created = await User.create({
-      email: input.email.trim().toLowerCase(),
-      passwordHash,
-      name: input.name.trim(),
-      plan: 'free',
-      monthlyGenerationsUsed: 0,
-      quotaResetAt: nextReset,
-    });
+    const existing = await User.findOne({
+      $or: [{ userId: clerkUserId }, { clerkId: clerkUserId }],
+    }).lean();
+
+    if (existing) {
+      if ((email && existing.email !== email.toLowerCase()) || (name && existing.name !== name)) {
+        await User.updateOne(
+          { _id: existing._id },
+          {
+            ...(email ? { email: email.toLowerCase() } : {}),
+            ...(name ? { name } : {}),
+          }
+        );
+      }
+      return toSafeUserProfile({
+        id: clerkUserId,
+        userId: clerkUserId,
+        email: email || existing.email,
+        name: name || existing.name,
+        plan: existing.plan || 'free',
+        monthlyGenerationsUsed: existing.monthlyGenerationsUsed || 0,
+        quotaResetAt: existing.quotaResetAt || nextReset,
+      });
+    }
+
+    const created = await User.findOneAndUpdate(
+      { userId: clerkUserId },
+      {
+        $setOnInsert: {
+          userId: clerkUserId,
+          clerkId: clerkUserId,
+          email: (email || '').trim().toLowerCase(),
+          name: (name || '').trim(),
+          plan: 'free',
+          monthlyGenerationsUsed: 0,
+          quotaResetAt: nextReset,
+        },
+      },
+      { upsert: true, new: true }
+    ).lean();
+
     return toSafeUserProfile({
-      id: String(created._id),
+      id: clerkUserId,
+      userId: clerkUserId,
       email: created.email,
-      passwordHash: created.passwordHash,
       name: created.name,
-      plan: created.plan,
-      monthlyGenerationsUsed: created.monthlyGenerationsUsed,
-      quotaResetAt: created.quotaResetAt,
+      plan: created.plan || 'free',
+      monthlyGenerationsUsed: created.monthlyGenerationsUsed || 0,
+      quotaResetAt: created.quotaResetAt || nextReset,
     });
   }
 
-  const local = localUserStore.create({
-    email: input.email,
-    passwordHash,
-    name: input.name,
+  const local = localUserStore.upsertBillingUser({
+    userId: clerkUserId,
+    email,
+    name,
     plan: 'free',
     quotaResetAt: nextReset.toISOString(),
   });
 
   return toSafeUserProfile({
-    id: local._id,
+    id: local.userId,
+    userId: local.userId,
     email: local.email,
-    passwordHash: local.passwordHash,
     name: local.name,
     plan: local.plan,
     monthlyGenerationsUsed: local.monthlyGenerationsUsed,
     quotaResetAt: local.quotaResetAt,
   });
-}
-
-export async function verifyUserPassword(
-  password: string,
-  passwordHash: string
-): Promise<boolean> {
-  return bcrypt.compare(password, passwordHash);
-}
-
-export async function updateUserPassword(
-  userId: string,
-  newPassword: string
-): Promise<void> {
-  const passwordHash = await bcrypt.hash(newPassword, 10);
-  const dbStatus = await connectToDatabase();
-
-  if (dbStatus.isConnected) {
-    await User.findByIdAndUpdate(userId, { passwordHash });
-    return;
-  }
-
-  localUserStore.updateById(userId, { passwordHash });
 }
 
 export async function getSafeUserProfileById(
@@ -218,10 +233,13 @@ export async function incrementUserGenerationUsage(
   const dbStatus = await connectToDatabase();
 
   if (dbStatus.isConnected) {
-    await User.findByIdAndUpdate(userId, {
-      monthlyGenerationsUsed: nextUsed,
-      quotaResetAt: quota.nextResetAt,
-    });
+    await User.findOneAndUpdate(
+      { $or: [{ userId }, { clerkId: userId }] },
+      {
+        monthlyGenerationsUsed: nextUsed,
+        quotaResetAt: quota.nextResetAt,
+      }
+    );
     return;
   }
 
@@ -247,4 +265,24 @@ export async function recordAiUsageLog(entry: {
   }
 
   localAiUsageStore.create(entry);
+}
+
+export async function deleteAllUserData(userId: string): Promise<void> {
+  const dbStatus = await connectToDatabase();
+
+  if (dbStatus.isConnected) {
+    await Promise.all([
+      Proposal.deleteMany({ userId }),
+      AgencyProfile.deleteMany({ userId }),
+      ServiceBlock.deleteMany({ userId }),
+      AiUsageLog.deleteMany({ userId }),
+      User.deleteMany({ $or: [{ userId }, { clerkId: userId }] }),
+    ]);
+  }
+
+  localStore.deleteAllByUserId(userId);
+  localAgencyProfileStore.deleteByUserId(userId);
+  localServiceBlockStore.deleteAllByUserId(userId);
+  localAiUsageStore.deleteAllByUserId(userId);
+  localUserStore.deleteByUserId(userId);
 }

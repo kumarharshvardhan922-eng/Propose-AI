@@ -2,8 +2,9 @@ import mongoose, { Schema, Document, Model } from 'mongoose';
 import type { UserPlan } from '@/lib/security/quotas';
 
 export interface IUser extends Document {
+  userId: string;
+  clerkId?: string;
   email: string;
-  passwordHash: string;
   name: string;
   plan: UserPlan;
   monthlyGenerationsUsed: number;
@@ -16,9 +17,10 @@ export interface IUser extends Document {
 
 const userSchema = new Schema<IUser>(
   {
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    passwordHash: { type: String, required: true },
-    name: { type: String, required: true, trim: true },
+    userId: { type: String, required: true, unique: true, index: true },
+    clerkId: { type: String, sparse: true, index: true },
+    email: { type: String, default: '', lowercase: true, trim: true, index: true },
+    name: { type: String, default: '', trim: true },
     plan: {
       type: String,
       enum: ['free', 'starter', 'agency', 'scale'],

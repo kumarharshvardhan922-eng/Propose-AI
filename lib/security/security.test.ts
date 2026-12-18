@@ -7,9 +7,8 @@ import { escapeHtml, isAllowedPuppeteerUrl } from './sanitize';
 import { checkRateLimit, resetInMemoryRateLimits } from './rate-limit';
 import { evaluateQuota } from './quotas';
 import { verifyLemonSqueezySignature, mapLemonSqueezyVariantToPlan } from './webhook';
-import { AuthConfigError, mapRegisterError } from '@/lib/auth/register-error';
-import { DatabaseConnectionError } from '@/lib/auth/user-service';
-import { localStore } from '@/lib/db/connect';
+import { DatabaseConnectionError, getOrCreateBillingUser } from '@/lib/auth/user-service';
+import { localStore, localUserStore } from '@/lib/db/connect';
 
 describe('escapeHtml & SSRF URL guard', () => {
   it('escapes <script>, onerror=, javascript:, and HTML attribute breakouts', () => {
@@ -85,23 +84,36 @@ describe('checkRateLimit', () => {
   });
 });
 
-describe('mapRegisterError', () => {
-  it('distinguishes EMAIL_EXISTS, DB_CONNECTION_ERROR, and AUTH_CONFIG_ERROR', () => {
-    const dupEmail = mapRegisterError({
-      code: 11000,
-      keyPattern: { email: 1 },
-      message: 'E11000 duplicate key error collection: users index: email_1',
-    });
-    expect(dupEmail.status).toBe(409);
-    expect(dupEmail.code).toBe('EMAIL_EXISTS');
+describe('Clerk billing user sync', () => {
+  it('upserts and retrieves billing user by Clerk userId in local store', async () => {
+    const usersFile = path.join(process.cwd(), '.data', 'users.json');
+    const tmpFile = path.join(os.tmpdir(), '.data', 'users.json');
+    const existed = fs.existsSync(usersFile);
+    const snapshot = existed ? fs.readFileSync(usersFile, 'utf-8') : null;
 
-    const dbErr = mapRegisterError(new DatabaseConnectionError('Atlas unreachable'));
-    expect(dbErr.status).toBe(503);
-    expect(dbErr.code).toBe('DB_CONNECTION_ERROR');
+    try {
+      const profile = await getOrCreateBillingUser(
+        'user_clerk_test_1',
+        'founder@agency.dev',
+        'Founder'
+      );
+      expect(profile.userId).toBe('user_clerk_test_1');
+      expect(profile.plan).toBe('free');
+      expect(profile.quota.limit).toBe(3);
 
-    const authErr = mapRegisterError(new AuthConfigError());
-    expect(authErr.status).toBe(500);
-    expect(authErr.code).toBe('AUTH_CONFIG_ERROR');
+      const found = localUserStore.findById('user_clerk_test_1');
+      expect(found?.email).toBe('founder@agency.dev');
+      expect(new DatabaseConnectionError('test').code).toBe('DB_CONNECTION_ERROR');
+    } finally {
+      if (snapshot !== null) {
+        fs.writeFileSync(usersFile, snapshot, 'utf-8');
+      } else if (fs.existsSync(usersFile)) {
+        fs.unlinkSync(usersFile);
+      }
+      if (fs.existsSync(tmpFile)) {
+        fs.unlinkSync(tmpFile);
+      }
+    }
   });
 });
 

@@ -6,7 +6,10 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const hasAuthSecret = Boolean(process.env.AUTH_SECRET?.trim());
+  const hasClerkPublishableKey = Boolean(
+    process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim()
+  );
+  const hasClerkSecretKey = Boolean(process.env.CLERK_SECRET_KEY?.trim());
   const hasMongoUri = Boolean(process.env.MONGODB_URI?.trim());
   const hasUpstash = Boolean(
     process.env.UPSTASH_REDIS_REST_URL?.trim() &&
@@ -32,7 +35,8 @@ export async function GET() {
 
   return NextResponse.json({
     ok: true,
-    hasAuthSecret,
+    hasClerkPublishableKey,
+    hasClerkSecretKey,
     hasMongoUri,
     mongoStatus,
     mongoErrorCode: dbStatus.errorCode,
