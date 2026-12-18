@@ -20,6 +20,8 @@ import {
   Columns3,
   X,
   Trophy,
+  CopyPlus,
+  Lock,
 } from 'lucide-react';
 import { ProposalData } from '@/lib/schema/proposal';
 import type {
@@ -70,6 +72,17 @@ const STATUS_BADGE_STYLES: Record<ProposalStatus, string> = {
   lost: 'bg-red-50 text-red-700 border-red-200',
 };
 
+function formatCurrencyTotals(byCurrency: Record<string, number>): string {
+  const entries = Object.entries(byCurrency).filter(([, val]) => val > 0);
+  if (entries.length === 0) return '$0';
+  return entries
+    .map(([curr, val]) => {
+      const sym = curr === 'USD' ? '$' : curr === 'INR' ? '₹' : `${curr} `;
+      return `${sym}${val.toLocaleString()}`;
+    })
+    .join(' + ');
+}
+
 function formatRelativeTime(iso?: string | null): string {
   if (!iso) return 'Never viewed';
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -107,6 +120,20 @@ export default function DashboardPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [copiedNudgeId, setCopiedNudgeId] = useState<string | null>(null);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+
+  const handleDuplicate = async (id: string) => {
+    try {
+      setDuplicatingId(id);
+      const res = await fetch(`/api/proposals/${id}/duplicate`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok && data.proposal) {
+        setProposals((prev) => [data.proposal, ...prev]);
+      }
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
 
   // Lost modal state
   const [lostModalProposal, setLostModalProposal] = useState<StoredProposal | null>(null);
@@ -318,13 +345,11 @@ export default function DashboardPage() {
             <span>Open Pipeline Value</span>
             <DollarSign className="w-4 h-4 text-blue-600" />
           </div>
-          <div className="font-display text-2xl font-black text-slate-900">
-            {primaryCurrencySymbol}
-            {metrics.openPipelineValue.toLocaleString()}
+          <div className="font-display text-xl sm:text-2xl font-black text-slate-900">
+            {formatCurrencyTotals(metrics.openPipelineValueByCurrency)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             {metrics.activeCount} active proposals
-            {metrics.hasMixedCurrencies ? ' (mixed currencies)' : ''}
           </div>
         </div>
 
@@ -333,9 +358,8 @@ export default function DashboardPage() {
             <span>Approved Revenue</span>
             <TrendingUp className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="font-display text-2xl font-black text-emerald-700">
-            {primaryCurrencySymbol}
-            {metrics.wonRevenue.toLocaleString()}
+          <div className="font-display text-xl sm:text-2xl font-black text-emerald-700">
+            {formatCurrencyTotals(metrics.wonRevenueByCurrency)}
           </div>
           <div className="text-[11px] text-emerald-700 mt-1 font-medium">
             {metrics.approvedCount} deals won
@@ -512,19 +536,26 @@ export default function DashboardPage() {
                             <span>{formatRelativeTime(item.lastViewedAt)}</span>
                           </div>
                         )}
-                        <select
-                          value={item.status || 'draft'}
-                          onChange={(e) =>
-                            void handleStatusChange(item, e.target.value as ProposalStatus)
-                          }
-                          className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-700"
-                        >
-                          {STATUS_COLUMNS.map((opt) => (
-                            <option key={opt.key} value={opt.key}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                        {item.status === 'approved' ? (
+                          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold">
+                            <Lock className="w-3 h-3" />
+                            <span>Locked</span>
+                          </div>
+                        ) : (
+                          <select
+                            value={item.status || 'draft'}
+                            onChange={(e) =>
+                              void handleStatusChange(item, e.target.value as ProposalStatus)
+                            }
+                            className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-700"
+                          >
+                            {STATUS_COLUMNS.map((opt) => (
+                              <option key={opt.key} value={opt.key}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     );
                   })}
@@ -611,19 +642,26 @@ export default function DashboardPage() {
                       </strong>
                     </div>
 
-                    <select
-                      value={item.status || 'draft'}
-                      onChange={(e) =>
-                        void handleStatusChange(item, e.target.value as ProposalStatus)
-                      }
-                      className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-700"
-                    >
-                      {STATUS_COLUMNS.map((opt) => (
-                        <option key={opt.key} value={opt.key}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    {item.status === 'approved' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                        <Lock className="w-3 h-3" />
+                        <span>Approved &amp; Locked</span>
+                      </span>
+                    ) : (
+                      <select
+                        value={item.status || 'draft'}
+                        onChange={(e) =>
+                          void handleStatusChange(item, e.target.value as ProposalStatus)
+                        }
+                        className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-700"
+                      >
+                        {STATUS_COLUMNS.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-1">
@@ -641,6 +679,16 @@ export default function DashboardPage() {
                         <span>{copiedSlug === item.slug ? 'Copied' : 'Link'}</span>
                       </button>
                     )}
+
+                    <button
+                      onClick={() => void handleDuplicate(item._id)}
+                      disabled={duplicatingId === item._id}
+                      className="flex items-center justify-center gap-1 py-2 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-semibold border border-blue-200 transition"
+                      title="Duplicate as Revision"
+                    >
+                      <CopyPlus className="w-3.5 h-3.5" />
+                      <span>{duplicatingId === item._id ? '...' : 'Revise'}</span>
+                    </button>
 
                     <button
                       onClick={() => void handleDownloadPDF(item)}

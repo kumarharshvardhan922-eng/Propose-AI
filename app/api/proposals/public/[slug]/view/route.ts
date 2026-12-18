@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getSession } from '@/lib/auth/session';
 import { findUserById } from '@/lib/auth/user-service';
 import { localStore } from '@/lib/db/connect';
 import { Proposal, type SectionEngagement } from '@/lib/db/models/Proposal';
 import { sendProposalViewedAlert, shouldSendViewAlert } from '@/lib/notifications/alerts';
+import { isPreviewBot } from '@/lib/proposals/bot-filter';
 import { detectDeviceType, resolveNextViewStatus } from '@/lib/proposals/public-helpers';
 import { findPublishedProposalBySlug, hasValidPinAccess } from '@/lib/proposals/public-repo';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
@@ -72,19 +74,28 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid view event payload.' }, { status: 400 });
     }
 
+    const userAgent = req.headers.get('user-agent') || '';
+    if (isPreviewBot(userAgent)) {
+      return NextResponse.json({ ignored: true, reason: 'bot' });
+    }
+
     const found = await findPublishedProposalBySlug(slug);
     if (!found) {
       return NextResponse.json({ error: 'Proposal not found' }, { status: 404 });
     }
 
     const { record, isMongo } = found;
+    const session = await getSession();
+    if (session?.userId && session.userId === record.userId) {
+      return NextResponse.json({ ignored: true, reason: 'owner' });
+    }
+
     const unlocked = await hasValidPinAccess(slug, record.accessPinHash);
     if (!unlocked) {
       return NextResponse.json({ error: 'PIN required.' }, { status: 401 });
     }
 
     const now = new Date();
-    const userAgent = req.headers.get('user-agent') || '';
     const deviceType = detectDeviceType(userAgent);
     const { eventType } = parsed.data;
 

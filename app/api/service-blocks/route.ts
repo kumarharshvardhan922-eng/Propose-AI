@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAuth } from '@/lib/auth/session';
+import { findUserById } from '@/lib/auth/user-service';
+import { FREE_TIER_LIMITS } from '@/lib/billing/plans';
 import { connectToDatabase, localServiceBlockStore } from '@/lib/db/connect';
 import { ServiceBlock } from '@/lib/db/models/ServiceBlock';
 
@@ -46,13 +48,41 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const user = await findUserById(auth.session.userId);
+    const plan = user?.plan || auth.session.plan || 'free';
+
     const dbStatus = await connectToDatabase();
     if (dbStatus.isConnected) {
+      if (plan === 'free') {
+        const count = await ServiceBlock.countDocuments({ userId: auth.session.userId });
+        if (count >= FREE_TIER_LIMITS.maxServiceBlocks) {
+          return NextResponse.json(
+            {
+              error: 'PLAN_LIMIT_REACHED',
+              message: `Free plan supports up to ${FREE_TIER_LIMITS.maxServiceBlocks} service blocks. Upgrade to save more.`,
+            },
+            { status: 402 }
+          );
+        }
+      }
       const created = await ServiceBlock.create({
         userId: auth.session.userId,
         ...parsed.data,
       });
       return NextResponse.json({ success: true, block: created }, { status: 201 });
+    }
+
+    if (plan === 'free') {
+      const existingCount = localServiceBlockStore.listByUserId(auth.session.userId).length;
+      if (existingCount >= FREE_TIER_LIMITS.maxServiceBlocks) {
+        return NextResponse.json(
+          {
+            error: 'PLAN_LIMIT_REACHED',
+            message: `Free plan supports up to ${FREE_TIER_LIMITS.maxServiceBlocks} service blocks. Upgrade to save more.`,
+          },
+          { status: 402 }
+        );
+      }
     }
 
     const saved = localServiceBlockStore.create(auth.session.userId, parsed.data);

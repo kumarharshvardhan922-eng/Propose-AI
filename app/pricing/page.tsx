@@ -107,6 +107,10 @@ export default function PricingPage() {
               </div>
               <div className="flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Up to 2 Case Studies &amp; 5 Service Blocks</span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>Executive Slate Theme</span>
               </div>
               <div className="flex items-center gap-2.5">
@@ -158,7 +162,7 @@ export default function PricingPage() {
             <div className="space-y-3 text-xs text-slate-700 pt-6 border-t border-slate-100">
               <div className="flex items-center gap-2.5 font-medium">
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span><strong>Unlimited</strong> AI Proposal Generations</span>
+                <span><strong>20 AI Proposal Generations</strong> / month</span>
               </div>
               <div className="flex items-center gap-2.5 font-medium">
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -166,15 +170,15 @@ export default function PricingPage() {
               </div>
               <div className="flex items-center gap-2.5 font-medium">
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span><strong>White-Label PDFs:</strong> Custom agency logos & signature</span>
+                <span><strong>Full Agency Brain &amp; Service Library</strong> (Multi-seat teams coming soon)</span>
               </div>
               <div className="flex items-center gap-2.5 font-medium">
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span><strong>Unlimited Cloud Storage</strong> & Proposal History</span>
+                <span><strong>1-Click Client Approval</strong> + Deposit Redirect</span>
               </div>
               <div className="flex items-center gap-2.5 font-medium">
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span><strong>Priority OpenAI</strong> & Puppeteer Processing</span>
+                <span><strong>Live View Tracking</strong> &amp; Follow-Up Nudges</span>
               </div>
             </div>
           </div>

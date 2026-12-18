@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 import { z } from 'zod';
 import { autofillAgencyFromWebsite } from '@/lib/agency/autofill';
 import { requireAuth } from '@/lib/auth/session';

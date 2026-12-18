@@ -134,3 +134,23 @@ export function detectDeviceType(userAgent: string): 'mobile' | 'desktop' | 'tab
   }
   return 'desktop';
 }
+
+const SAFE_APPROVED_PATCH_KEYS = new Set(['nudgeDismissedAt', 'lastNudgeSentAt']);
+
+/**
+ * Returns true if a PATCH payload attempts to mutate contract-bearing fields
+ * on an already-approved proposal (which must be rejected with 409 Conflict).
+ */
+export function hasDisallowedApprovedMutation(
+  existingStatus: ProposalStatus | string,
+  patchBody: Record<string, unknown>
+): boolean {
+  if (existingStatus !== 'approved') return false;
+  for (const [key, value] of Object.entries(patchBody)) {
+    if (value === undefined) continue;
+    if (!SAFE_APPROVED_PATCH_KEYS.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}

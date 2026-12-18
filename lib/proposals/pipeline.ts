@@ -20,6 +20,8 @@ export interface PipelineProposalItem {
 }
 
 export interface PipelineMetrics {
+  openPipelineValueByCurrency: Record<string, number>;
+  wonRevenueByCurrency: Record<string, number>;
   openPipelineValue: number;
   wonRevenue: number;
   winRatePercent: number;
@@ -75,8 +77,8 @@ export function computePipelineMetrics(
   proposals: PipelineProposalItem[],
   now: Date = new Date()
 ): PipelineMetrics {
-  let openPipelineValue = 0;
-  let wonRevenue = 0;
+  const openPipelineValueByCurrency: Record<string, number> = {};
+  const wonRevenueByCurrency: Record<string, number> = {};
   let activeCount = 0;
   let approvedCount = 0;
   let lostCount = 0;
@@ -89,12 +91,14 @@ export function computePipelineMetrics(
     currencyCounts.set(currency, (currencyCounts.get(currency) || 0) + 1);
 
     if (status === 'approved') {
-      wonRevenue += total;
+      wonRevenueByCurrency[currency] =
+        Math.round(((wonRevenueByCurrency[currency] || 0) + total) * 100) / 100;
       approvedCount += 1;
     } else if (status === 'lost') {
       lostCount += 1;
     } else {
-      openPipelineValue += total;
+      openPipelineValueByCurrency[currency] =
+        Math.round(((openPipelineValueByCurrency[currency] || 0) + total) * 100) / 100;
       activeCount += 1;
     }
   }
@@ -114,8 +118,10 @@ export function computePipelineMetrics(
   }
 
   return {
-    openPipelineValue: Math.round(openPipelineValue * 100) / 100,
-    wonRevenue: Math.round(wonRevenue * 100) / 100,
+    openPipelineValueByCurrency,
+    wonRevenueByCurrency,
+    openPipelineValue: openPipelineValueByCurrency[primaryCurrency] || 0,
+    wonRevenue: wonRevenueByCurrency[primaryCurrency] || 0,
     winRatePercent,
     activeCount,
     approvedCount,

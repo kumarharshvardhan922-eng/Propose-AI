@@ -32,6 +32,7 @@ export interface PublicProposalPayload {
 interface PublicProposalViewerProps {
   slug: string;
   initialLocked: boolean;
+  isOwnerPreview?: boolean;
   lockedMeta?: {
     proposalTitle: string;
     contractorName: string;
@@ -43,6 +44,7 @@ interface PublicProposalViewerProps {
 export default function PublicProposalViewer({
   slug,
   initialLocked,
+  isOwnerPreview = false,
   lockedMeta,
   initialProposal,
 }: PublicProposalViewerProps) {
@@ -249,6 +251,11 @@ export default function PublicProposalViewer({
       }
     >
       {/* Top Bar */}
+      {isOwnerPreview && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs font-semibold text-amber-900">
+          Owner Preview — your views &amp; alerts are paused
+        </div>
+      )}
       <div className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="min-w-0">

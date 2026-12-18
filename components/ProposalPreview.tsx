@@ -24,6 +24,7 @@ import {
   MessageCircle,
   BookmarkPlus,
   Library,
+  CopyPlus,
 } from 'lucide-react';
 import { ProposalData, THEMES, ThemeType } from '@/lib/schema/proposal';
 import { recalculateProposalData } from '@/lib/pricing/calculate';
@@ -36,6 +37,8 @@ interface ProposalPreviewProps {
   defaultPaymentLink?: string;
   onOpenServiceLibrary?: () => void;
   onSaveLineItemToLibrary?: (item: ProposalData['lineItems'][number]) => void;
+  isApprovedLocked?: boolean;
+  onDuplicateRevision?: () => void;
 }
 
 export default function ProposalPreview({
@@ -46,6 +49,8 @@ export default function ProposalPreview({
   defaultPaymentLink = '',
   onOpenServiceLibrary,
   onSaveLineItemToLibrary,
+  isApprovedLocked = false,
+  onDuplicateRevision,
 }: ProposalPreviewProps) {
   const [currentTheme, setCurrentTheme] = useState<ThemeType>(defaultTheme);
   const [isExporting, setIsExporting] = useState(false);
@@ -271,6 +276,26 @@ export default function ProposalPreview({
 
   return (
     <div className="w-full flex flex-col items-center">
+      {isApprovedLocked && (
+        <div className="w-full mb-4 bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs text-emerald-900">
+          <div className="flex items-center gap-2 font-semibold">
+            <Lock className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              This proposal is <strong>Approved &amp; Locked</strong>. Duplicate it as a revision to make edits.
+            </span>
+          </div>
+          {onDuplicateRevision && (
+            <button
+              type="button"
+              onClick={onDuplicateRevision}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shrink-0 transition"
+            >
+              <CopyPlus className="w-3.5 h-3.5" />
+              <span>Duplicate as Revision</span>
+            </button>
+          )}
+        </div>
+      )}
       
       {/* Top Action Toolbar */}
       <div className="w-full flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 p-3 rounded-2xl mb-4 shadow-sm">
@@ -307,8 +332,9 @@ export default function ProposalPreview({
         {/* Action Buttons */}
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setIsEditing(!isEditing)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+            onClick={() => !isApprovedLocked && setIsEditing(!isEditing)}
+            disabled={isApprovedLocked}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition disabled:opacity-50 ${
               isEditing
                 ? 'bg-blue-50 text-blue-700 border-blue-300 font-semibold'
                 : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 shadow-xs'

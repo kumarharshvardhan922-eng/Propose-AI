@@ -36,11 +36,13 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
     if (a === 192 && b === 168) return true; // 192.168.0.0/16
     if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a >= 224) return true; // Multicast (224.0.0.0/4) & Reserved (240.0.0.0/4)
     return false;
   }
 
   if (net.isIPv6(normalized)) {
     if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // fc00::/7
+    if (normalized.startsWith('ff')) return true; // ff00::/8 multicast
     if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
       return true; // fe80::/10 link-local
     }
@@ -186,28 +188,56 @@ export function parseHtmlMetadata(html: string, baseUrl: string): WebsiteAutofil
 }
 
 /**
- * SSRF-safe website fetcher and metadata extractor (5s timeout, 512KB cap).
+ * Resolves and SSRF-validates a redirect `Location` target against the current URL.
+ */
+export function resolveRedirectTargetUrl(currentUrl: URL, locationHeader: string): URL {
+  const resolved = new URL(locationHeader, currentUrl);
+  return validatePublicHttpUrl(resolved.toString());
+}
+
+/**
+ * SSRF-safe website fetcher and metadata extractor (5s timeout, 512KB cap,
+ * manual redirect validation up to 2 hops, DNS resolution check on every hop).
  */
 export async function autofillAgencyFromWebsite(rawUrl: string): Promise<WebsiteAutofillResult> {
-  const parsed = validatePublicHttpUrl(rawUrl);
-  await assertHostnameResolvesPublic(parsed.hostname);
+  const MAX_REDIRECTS = 2;
+  let currentUrl = validatePublicHttpUrl(rawUrl);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   try {
-    const res = await fetch(parsed.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'ProposeAI-BrandBot/1.0',
-        Accept: 'text/html,application/xhtml+xml',
-      },
-    });
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      await assertHostnameResolvesPublic(currentUrl.hostname);
 
-    if (!res.ok) {
-      throw new Error(`Website returned HTTP ${res.status}.`);
+      res = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'ProposeAI-BrandBot/1.0',
+          Accept: 'text/html,application/xhtml+xml',
+        },
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          throw new Error(`Website returned redirect HTTP ${res.status} without Location header.`);
+        }
+        if (hop === MAX_REDIRECTS) {
+          throw new Error('Too many redirects while fetching website.');
+        }
+        currentUrl = resolveRedirectTargetUrl(currentUrl, location);
+        continue;
+      }
+
+      break;
+    }
+
+    if (!res || !res.ok) {
+      throw new Error(`Website returned HTTP ${res?.status ?? 'error'}.`);
     }
 
     // Read up to MAX_HTML_BYTES safely
@@ -233,7 +263,7 @@ export async function autofillAgencyFromWebsite(rawUrl: string): Promise<Website
       html = (await res.text()).slice(0, MAX_HTML_BYTES);
     }
 
-    return parseHtmlMetadata(html, res.url || parsed.toString());
+    return parseHtmlMetadata(html, currentUrl.toString());
   } finally {
     clearTimeout(timeout);
   }
