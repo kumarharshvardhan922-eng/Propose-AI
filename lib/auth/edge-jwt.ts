@@ -13,7 +13,7 @@ export interface SessionPayload {
 let warnedMissingSecret = false;
 
 export function getAuthSecretKey(): Uint8Array {
-  const configured = process.env.AUTH_SECRET?.trim();
+  const configured = process.env.AUTH_SECRET?.trim().replace(/^["']|["']$/g, '').trim();
   if (configured && configured.length >= 16) {
     return new TextEncoder().encode(configured);
   }

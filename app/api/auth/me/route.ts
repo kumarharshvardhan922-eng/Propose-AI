@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+
+export const runtime = 'nodejs';
 import { requireAuth } from '@/lib/auth/session';
 import { getSafeUserProfileById } from '@/lib/auth/user-service';
 

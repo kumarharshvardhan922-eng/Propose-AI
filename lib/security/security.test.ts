@@ -2,11 +2,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { escapeHtml, isAllowedPuppeteerUrl } from './sanitize';
 import { checkRateLimit, resetInMemoryRateLimits } from './rate-limit';
 import { evaluateQuota } from './quotas';
 import { verifyLemonSqueezySignature, mapLemonSqueezyVariantToPlan } from './webhook';
+import { AuthConfigError, mapRegisterError } from '@/lib/auth/register-error';
+import { DatabaseConnectionError } from '@/lib/auth/user-service';
 import { localStore } from '@/lib/db/connect';
 
 describe('escapeHtml & SSRF URL guard', () => {
@@ -57,6 +59,49 @@ describe('checkRateLimit', () => {
     expect(blocked.allowed).toBe(false);
     expect(blocked.remaining).toBe(0);
     expect(blocked.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+  });
+
+  it('fails open to in-memory limiter when Upstash fetch rejects', async () => {
+    const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const prevToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+    process.env.UPSTASH_REDIS_REST_URL = 'https://mock-upstash.upstash.io';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_token';
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('Network timeout'));
+
+    try {
+      const res = await checkRateLimit({ key: 'test:upstash-fallback', limit: 3, windowMs: 60_000 });
+      expect(res.allowed).toBe(true);
+      expect(res.remaining).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+      else process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      else process.env.UPSTASH_REDIS_REST_TOKEN = prevToken;
+    }
+  });
+});
+
+describe('mapRegisterError', () => {
+  it('distinguishes EMAIL_EXISTS, DB_CONNECTION_ERROR, and AUTH_CONFIG_ERROR', () => {
+    const dupEmail = mapRegisterError({
+      code: 11000,
+      keyPattern: { email: 1 },
+      message: 'E11000 duplicate key error collection: users index: email_1',
+    });
+    expect(dupEmail.status).toBe(409);
+    expect(dupEmail.code).toBe('EMAIL_EXISTS');
+
+    const dbErr = mapRegisterError(new DatabaseConnectionError('Atlas unreachable'));
+    expect(dbErr.status).toBe(503);
+    expect(dbErr.code).toBe('DB_CONNECTION_ERROR');
+
+    const authErr = mapRegisterError(new AuthConfigError());
+    expect(authErr.status).toBe(500);
+    expect(authErr.code).toBe('AUTH_CONFIG_ERROR');
   });
 });
 

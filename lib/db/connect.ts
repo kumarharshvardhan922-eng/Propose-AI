@@ -15,8 +15,6 @@ import type { ServiceBlockCategory } from '@/lib/db/models/ServiceBlock';
 import type { ThemeType } from '@/lib/schema/proposal';
 import type { UserPlan } from '@/lib/security/quotas';
 
-const MONGODB_URI = process.env.MONGODB_URI;
-
 interface MongooseCache {
   conn: typeof mongoose | null;
   promise: Promise<typeof mongoose> | null;
@@ -33,31 +31,43 @@ if (!cached) {
   cached = global.mongooseCache = { conn: null, promise: null };
 }
 
-export async function connectToDatabase(): Promise<{ isConnected: boolean; usingFallback: boolean }> {
-  if (!MONGODB_URI || MONGODB_URI.includes('your_mongodb_uri')) {
-    return { isConnected: false, usingFallback: true };
+export interface DatabaseConnectionStatus {
+  isConnected: boolean;
+  usingFallback: boolean;
+  configured: boolean;
+  errorCode: string | null;
+}
+
+export async function connectToDatabase(): Promise<DatabaseConnectionStatus> {
+  const rawUri = process.env.MONGODB_URI?.trim();
+  if (!rawUri || rawUri.includes('your_mongodb_uri')) {
+    return { isConnected: false, usingFallback: true, configured: false, errorCode: null };
   }
 
-  if (cached!.conn) {
-    return { isConnected: true, usingFallback: false };
+  if (cached!.conn && mongoose.connection.readyState === 1) {
+    return { isConnected: true, usingFallback: false, configured: true, errorCode: null };
   }
 
   if (!cached!.promise) {
     const opts = {
       bufferCommands: false,
-      serverSelectionTimeoutMS: 2500,
+      serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 5000,
     };
 
-    cached!.promise = mongoose.connect(MONGODB_URI, opts).then((m) => m);
+    cached!.promise = mongoose.connect(rawUri, opts).then((m) => m);
   }
 
   try {
     cached!.conn = await cached!.promise;
-    return { isConnected: true, usingFallback: false };
-  } catch (e) {
-    console.warn('MongoDB connection error, switching to persistent local file store fallback:', e);
+    return { isConnected: true, usingFallback: false, configured: true, errorCode: null };
+  } catch (e: unknown) {
+    const err = e as { name?: string; code?: string | number; message?: string };
+    const safeCode = err?.name || (err?.code ? String(err.code) : 'MongoConnectionError');
+    console.warn('MongoDB connection error, falling back:', safeCode);
+    cached!.conn = null;
     cached!.promise = null;
-    return { isConnected: false, usingFallback: true };
+    return { isConnected: false, usingFallback: true, configured: true, errorCode: safeCode };
   }
 }
 
@@ -72,10 +82,10 @@ export function computeVersionHash(generatedJSON: unknown, theme = 'slate'): str
     .digest('hex');
 }
 
-// Local File Store Fallback for zero-config persistence with automatic EROFS /tmp fallback
+// Local File Store Fallback for zero-config persistence with automatic VERCEL / EROFS /tmp fallback
 const PRIMARY_DATA_DIR = path.join(process.cwd(), '.data');
 const TMP_DATA_DIR = path.join(os.tmpdir(), '.data');
-let activeDataDir = PRIMARY_DATA_DIR;
+let activeDataDir = process.env.VERCEL ? TMP_DATA_DIR : PRIMARY_DATA_DIR;
 let warnedReadOnlyFs = false;
 
 function isReadOnlyError(err: unknown): boolean {

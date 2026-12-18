@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+
+export const runtime = 'nodejs';
 import { clearSessionCookie } from '@/lib/auth/session';
 
 export async function POST() {

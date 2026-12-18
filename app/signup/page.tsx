@@ -27,7 +27,8 @@ export default function SignupPage() {
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to create account.');
+        const msg = data.code ? `${data.error} (${data.code})` : data.error;
+        throw new Error(msg || 'Failed to create account.');
       }
 
       window.dispatchEvent(new Event('auth-changed'));

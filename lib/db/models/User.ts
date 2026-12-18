@@ -26,8 +26,8 @@ const userSchema = new Schema<IUser>(
     },
     monthlyGenerationsUsed: { type: Number, default: 0 },
     quotaResetAt: { type: Date, default: () => new Date() },
-    lemonSqueezyCustomerId: { type: String },
-    lemonSqueezySubscriptionId: { type: String },
+    lemonSqueezyCustomerId: { type: String, sparse: true },
+    lemonSqueezySubscriptionId: { type: String, sparse: true },
   },
   { timestamps: true }
 );

@@ -51,9 +51,23 @@ function toSafeUserProfile(user: InternalUserRecord): SafeUserProfile {
   };
 }
 
+export class DatabaseConnectionError extends Error {
+  code = 'DB_CONNECTION_ERROR';
+  constructor(message = 'Database connection failed.') {
+    super(message);
+    this.name = 'DatabaseConnectionError';
+  }
+}
+
 export async function findUserByEmail(email: string): Promise<InternalUserRecord | null> {
   const normalized = email.trim().toLowerCase();
   const dbStatus = await connectToDatabase();
+
+  if (dbStatus.configured && !dbStatus.isConnected) {
+    throw new DatabaseConnectionError(
+      `Database connection failed (${dbStatus.errorCode || 'unreachable'}).`
+    );
+  }
 
   if (dbStatus.isConnected) {
     const doc = await User.findOne({ email: normalized }).lean();
@@ -120,6 +134,12 @@ export async function createUserAccount(input: {
   const passwordHash = await bcrypt.hash(input.password, 10);
   const nextReset = getNextMonthResetDate();
   const dbStatus = await connectToDatabase();
+
+  if (dbStatus.configured && !dbStatus.isConnected) {
+    throw new DatabaseConnectionError(
+      `Database connection failed (${dbStatus.errorCode || 'unreachable'}).`
+    );
+  }
 
   if (dbStatus.isConnected) {
     const created = await User.create({
