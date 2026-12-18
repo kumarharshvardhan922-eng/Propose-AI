@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
-import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   Sparkles,
@@ -17,14 +16,9 @@ import {
   FileDown,
   Layers,
   ChevronDown,
-  X,
 } from 'lucide-react';
-import { ProposalData, SAMPLE_PROMPTS, type ThemeType } from '@/lib/schema/proposal';
-import { lintProposal } from '@/lib/ai/linter';
-import { recalculateProposalData } from '@/lib/pricing/calculate';
+import { ProposalData, SAMPLE_PROMPTS } from '@/lib/schema/proposal';
 import ProposalPreview from '@/components/ProposalPreview';
-import LemonSqueezyModal from '@/components/LemonSqueezyModal';
-import ServiceLibraryDrawer, { type ServiceBlockDTO } from '@/components/ServiceLibraryDrawer';
 
 function StudioContent() {
   const searchParams = useSearchParams();
@@ -43,38 +37,6 @@ function StudioContent() {
   const [error, setError] = useState<string | null>(null);
   const [generatedProposal, setGeneratedProposal] = useState<ProposalData | null>(null);
   const [generationSource, setGenerationSource] = useState<'openai' | 'fallback' | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const [isQuotaModalOpen, setIsQuotaModalOpen] = useState(false);
-  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
-  const [agencyConfigured, setAgencyConfigured] = useState(true);
-  const [showAgencyBanner, setShowAgencyBanner] = useState(false);
-  const [defaultTheme, setDefaultTheme] = useState<ThemeType>('slate');
-  const [defaultPaymentLink, setDefaultPaymentLink] = useState('');
-
-  // Load Agency Brain defaults
-  useEffect(() => {
-    const loadAgency = async () => {
-      try {
-        const res = await fetch('/api/agency-profile', { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        const profile = data.profile;
-        if (profile) {
-          setAgencyConfigured(Boolean(profile.isConfigured));
-          setShowAgencyBanner(!profile.isConfigured);
-          if (profile.isConfigured) {
-            if (profile.agencyName) setContractorName(profile.agencyName);
-            if (profile.contactEmail) setContractorContact(profile.contactEmail);
-            if (profile.defaultTheme) setDefaultTheme(profile.defaultTheme);
-            if (profile.defaultPaymentLink) setDefaultPaymentLink(profile.defaultPaymentLink);
-          }
-        }
-      } catch {
-        // Ignore if unauthenticated
-      }
-    };
-    void loadAgency();
-  }, []);
 
   // Prefill from preset URL param if present
   useEffect(() => {
@@ -132,23 +94,12 @@ function StudioContent() {
       });
 
       const data = await res.json();
-      if (res.status === 402 && data.error === 'QUOTA_EXCEEDED') {
-        setIsQuotaModalOpen(true);
-        throw new Error(
-          `Monthly generation limit reached (${data.used}/${data.limit} on ${data.plan} plan). Upgrade to continue.`
-        );
-      }
       if (!res.ok) {
         throw new Error(data.error || 'Generation failed');
       }
 
       setGeneratedProposal(data.proposal);
       setGenerationSource(data.source);
-      setWarnings(Array.isArray(data.warnings) ? data.warnings : []);
-      if (data.agencyDefaults) {
-        if (data.agencyDefaults.defaultTheme) setDefaultTheme(data.agencyDefaults.defaultTheme);
-        if (data.agencyDefaults.defaultPaymentLink) setDefaultPaymentLink(data.agencyDefaults.defaultPaymentLink);
-      }
     } catch (err: any) {
       console.error(err);
       setError(err.message || 'Error communicating with AI engine.');
@@ -160,72 +111,8 @@ function StudioContent() {
     }
   };
 
-  const handleInsertServiceBlock = (block: ServiceBlockDTO) => {
-    if (!generatedProposal) return;
-    const cloned: ProposalData = JSON.parse(JSON.stringify(generatedProposal));
-    cloned.lineItems.push({
-      id: `blk-${block._id}-${Date.now()}`,
-      title: block.title,
-      description: block.description,
-      quantity: block.defaultQuantity,
-      unitRate: block.unitPrice,
-      total: block.defaultQuantity * block.unitPrice,
-      optional: block.optional,
-      selected: !block.optional,
-    });
-    const updated = recalculateProposalData(cloned);
-    setGeneratedProposal(updated);
-    setWarnings(lintProposal(updated).warnings);
-  };
-
-  const handleSaveLineItemToLibrary = async (item: ProposalData['lineItems'][number]) => {
-    const currency = (generatedProposal?.pricingSummary.currency || 'USD') as
-      | 'INR'
-      | 'USD'
-      | 'EUR'
-      | 'GBP';
-    await fetch('/api/service-blocks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: item.title,
-        category: 'Other',
-        description: item.description,
-        defaultQuantity: item.quantity || 1,
-        unitPrice: item.unitRate || 0,
-        currency: ['INR', 'USD', 'EUR', 'GBP'].includes(currency) ? currency : 'USD',
-        optional: Boolean(item.optional),
-      }),
-    });
-  };
-
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      {showAgencyBanner && !agencyConfigured && (
-        <div className="mb-6 bg-blue-50 border border-blue-200 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs text-blue-900">
-          <div className="flex items-center gap-2.5">
-            <Building2 className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>
-              <strong>Set up your Agency Brain</strong> to auto-inject your brand, case studies, tax defaults, and legal clauses into every proposal.
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Link
-              href="/agency"
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition"
-            >
-              Configure
-            </Link>
-            <button
-              onClick={() => setShowAgencyBanner(false)}
-              className="p-1 text-blue-500 hover:text-blue-800"
-              aria-label="Dismiss"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
       
       {/* Studio Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-6 border-b border-slate-200 mb-8">
@@ -416,34 +303,11 @@ function StudioContent() {
         </div>
 
         {/* Right Column: Live Proposal Preview */}
-        <div className="lg:col-span-7 space-y-4">
-          {warnings.length > 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 text-xs text-amber-900 flex items-start gap-2.5 shadow-xs">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="flex-1">
-                <div className="font-bold text-amber-900 mb-1">
-                  Review placeholders before sending ({warnings.length})
-                </div>
-                <ul className="list-disc list-inside space-y-0.5 text-amber-800">
-                  {warnings.map((warning, idx) => (
-                    <li key={idx}>{warning}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
+        <div className="lg:col-span-7">
           {generatedProposal ? (
             <ProposalPreview
               proposal={generatedProposal}
-              defaultTheme={defaultTheme}
-              defaultPaymentLink={defaultPaymentLink}
-              onOpenServiceLibrary={() => setIsLibraryOpen(true)}
-              onSaveLineItemToLibrary={(item) => void handleSaveLineItemToLibrary(item)}
-              onUpdateProposal={(updated) => {
-                setGeneratedProposal(updated);
-                setWarnings(lintProposal(updated).warnings);
-              }}
+              onUpdateProposal={(updated) => setGeneratedProposal(updated)}
             />
           ) : (
             <div className="w-full min-h-[600px] border border-dashed border-slate-300 bg-white rounded-2xl flex flex-col items-center justify-center p-8 text-center text-slate-500 shadow-xs">
@@ -458,20 +322,6 @@ function StudioContent() {
 
       </div>
 
-      <LemonSqueezyModal
-        isOpen={isQuotaModalOpen}
-        onClose={() => setIsQuotaModalOpen(false)}
-        onSuccess={() => {
-          setIsQuotaModalOpen(false);
-          window.dispatchEvent(new Event('auth-changed'));
-        }}
-      />
-
-      <ServiceLibraryDrawer
-        isOpen={isLibraryOpen}
-        onClose={() => setIsLibraryOpen(false)}
-        onInsertBlock={handleInsertServiceBlock}
-      />
     </div>
   );
 }

@@ -1,159 +1,70 @@
-import crypto from 'crypto';
-import puppeteer, { type Browser } from 'puppeteer';
+import puppeteer from 'puppeteer';
 import { ProposalData, THEMES, ThemeType } from '@/lib/schema/proposal';
-import { escapeHtml, isAllowedPuppeteerUrl } from '@/lib/security/sanitize';
-
-const PDF_RENDER_TIMEOUT_MS = 25_000;
-const MAX_PDF_CACHE_ENTRIES = 25;
-
-const pdfBufferCache = new Map<string, Buffer>();
-let singletonBrowser: Browser | null = null;
-let browserLaunchPromise: Promise<Browser> | null = null;
-
-function getCacheKey(proposal: ProposalData, themeType: ThemeType): string {
-  return crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ proposal, themeType }))
-    .digest('hex');
-}
-
-function getCachedPdf(key: string): Buffer | null {
-  const hit = pdfBufferCache.get(key);
-  if (!hit) return null;
-  // Refresh LRU recency
-  pdfBufferCache.delete(key);
-  pdfBufferCache.set(key, hit);
-  return hit;
-}
-
-function setCachedPdf(key: string, buffer: Buffer): void {
-  if (pdfBufferCache.has(key)) {
-    pdfBufferCache.delete(key);
-  } else if (pdfBufferCache.size >= MAX_PDF_CACHE_ENTRIES) {
-    const oldestKey = pdfBufferCache.keys().next().value;
-    if (oldestKey) pdfBufferCache.delete(oldestKey);
-  }
-  pdfBufferCache.set(key, buffer);
-}
-
-async function getBrowserInstance(): Promise<{ browser: Browser; isRemote: boolean }> {
-  const wsEndpoint = process.env.BROWSERLESS_WS_ENDPOINT?.trim();
-  if (wsEndpoint) {
-    const remoteBrowser = await puppeteer.connect({ browserWSEndpoint: wsEndpoint });
-    return { browser: remoteBrowser, isRemote: true };
-  }
-
-  if (singletonBrowser && singletonBrowser.connected) {
-    return { browser: singletonBrowser, isRemote: false };
-  }
-
-  if (!browserLaunchPromise) {
-    browserLaunchPromise = puppeteer
-      .launch({
-        headless: true,
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--font-render-hinting=none',
-        ],
-      })
-      .then((browser) => {
-        singletonBrowser = browser;
-        browser.on('disconnected', () => {
-          if (singletonBrowser === browser) {
-            singletonBrowser = null;
-          }
-        });
-        return browser;
-      })
-      .finally(() => {
-        browserLaunchPromise = null;
-      });
-  }
-
-  const browser = await browserLaunchPromise;
-  return { browser, isRemote: false };
-}
 
 export async function generateProposalPDF(
   proposal: ProposalData,
   themeType: ThemeType = 'slate'
 ): Promise<Buffer> {
-  const cacheKey = getCacheKey(proposal, themeType);
-  const cached = getCachedPdf(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
   const theme = THEMES[themeType] || THEMES.slate;
   const htmlContent = compileProposalHTML(proposal, theme);
 
-  const { browser, isRemote } = await getBrowserInstance();
-  const page = await browser.newPage();
-  page.setDefaultTimeout(PDF_RENDER_TIMEOUT_MS);
-
+  let browser;
   try {
-    await page.setRequestInterception(true);
-    page.on('request', (request) => {
-      if (isAllowedPuppeteerUrl(request.url())) {
-        void request.continue();
-      } else {
-        void request.abort();
-      }
+    browser = await puppeteer.launch({
+      headless: true,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--font-render-hinting=none',
+      ],
     });
 
-    const renderPromise = (async () => {
-      await page.setContent(htmlContent, {
-        waitUntil: 'domcontentloaded',
-        timeout: PDF_RENDER_TIMEOUT_MS,
-      });
+    const page = await browser.newPage();
+    await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
 
-      const pdfBuffer = await page.pdf({
-        format: 'A4',
-        printBackground: true,
-        timeout: PDF_RENDER_TIMEOUT_MS,
-        margin: {
-          top: '20mm',
-          right: '18mm',
-          bottom: '20mm',
-          left: '18mm',
-        },
-        displayHeaderFooter: true,
-        headerTemplate: `
-          <div style="font-size: 8px; color: #94a3b8; width: 100%; display: flex; justify-content: space-between; padding: 0 20mm; font-family: sans-serif;">
-            <span>${escapeHtml(proposal.proposalTitle)}</span>
-            <span>Confidential Client Proposal</span>
-          </div>`,
-        footerTemplate: `
-          <div style="font-size: 8px; color: #94a3b8; width: 100%; display: flex; justify-content: space-between; padding: 0 20mm; font-family: sans-serif;">
-            <span>Prepared for: ${escapeHtml(proposal.clientName)}</span>
-            <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-          </div>`,
-      });
-
-      return Buffer.from(pdfBuffer);
-    })();
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('PDF generation timed out after 25s.')), PDF_RENDER_TIMEOUT_MS);
+    const pdfBuffer = await page.pdf({
+      format: 'A4',
+      printBackground: true,
+      margin: {
+        top: '20mm',
+        right: '18mm',
+        bottom: '20mm',
+        left: '18mm',
+      },
+      displayHeaderFooter: true,
+      headerTemplate: `
+        <div style="font-size: 8px; color: #94a3b8; width: 100%; display: flex; justify-content: space-between; padding: 0 20mm; font-family: sans-serif;">
+          <span>${escapeHtml(proposal.proposalTitle)}</span>
+          <span>Confidential Client Proposal</span>
+        </div>`,
+      footerTemplate: `
+        <div style="font-size: 8px; color: #94a3b8; width: 100%; display: flex; justify-content: space-between; padding: 0 20mm; font-family: sans-serif;">
+          <span>Prepared for: ${escapeHtml(proposal.clientName)}</span>
+          <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+        </div>`,
     });
 
-    const resultBuffer = await Promise.race([renderPromise, timeoutPromise]);
-    setCachedPdf(cacheKey, resultBuffer);
-    return resultBuffer;
+    return Buffer.from(pdfBuffer);
   } finally {
-    await page.close().catch(() => undefined);
-    if (isRemote) {
-      await browser.disconnect().catch(() => undefined);
+    if (browser) {
+      await browser.close();
     }
   }
 }
 
+function escapeHtml(str?: string): string {
+  if (!str) return '';
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 export function compileProposalHTML(proposal: ProposalData, theme = THEMES.slate): string {
-  const currency = escapeHtml(
-    proposal.pricingSummary.currency === 'USD' ? '$' : `${proposal.pricingSummary.currency} `
-  );
+  const currency = proposal.pricingSummary.currency === 'USD' ? '$' : `${proposal.pricingSummary.currency} `;
   const createdDate = new Date().toLocaleDateString('en-US', {
     month: 'long',
     day: 'numeric',
