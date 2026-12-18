@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
 
       if (dbStatus.isConnected) {
         const filter = userId
-          ? { _id: userId }
+          ? { $or: [{ userId }, { clerkId: userId }] }
           : userEmail
           ? { email: userEmail.toLowerCase() }
           : null;
@@ -79,7 +79,7 @@ export async function POST(req: NextRequest) {
           : null;
 
         if (target) {
-          localUserStore.updateById(target._id, {
+          localUserStore.updateById(target.userId, {
             plan: nextPlan,
             ...(customerId ? { lemonSqueezyCustomerId: customerId } : {}),
             ...(subscriptionId ? { lemonSqueezySubscriptionId: subscriptionId } : {}),

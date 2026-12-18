@@ -15,8 +15,6 @@ import type { ServiceBlockCategory } from '@/lib/db/models/ServiceBlock';
 import type { ThemeType } from '@/lib/schema/proposal';
 import type { UserPlan } from '@/lib/security/quotas';
 
-const MONGODB_URI = process.env.MONGODB_URI;
-
 interface MongooseCache {
   conn: typeof mongoose | null;
   promise: Promise<typeof mongoose> | null;
@@ -33,31 +31,43 @@ if (!cached) {
   cached = global.mongooseCache = { conn: null, promise: null };
 }
 
-export async function connectToDatabase(): Promise<{ isConnected: boolean; usingFallback: boolean }> {
-  if (!MONGODB_URI || MONGODB_URI.includes('your_mongodb_uri')) {
-    return { isConnected: false, usingFallback: true };
+export interface DatabaseConnectionStatus {
+  isConnected: boolean;
+  usingFallback: boolean;
+  configured: boolean;
+  errorCode: string | null;
+}
+
+export async function connectToDatabase(): Promise<DatabaseConnectionStatus> {
+  const rawUri = process.env.MONGODB_URI?.trim();
+  if (!rawUri || rawUri.includes('your_mongodb_uri')) {
+    return { isConnected: false, usingFallback: true, configured: false, errorCode: null };
   }
 
-  if (cached!.conn) {
-    return { isConnected: true, usingFallback: false };
+  if (cached!.conn && mongoose.connection.readyState === 1) {
+    return { isConnected: true, usingFallback: false, configured: true, errorCode: null };
   }
 
   if (!cached!.promise) {
     const opts = {
       bufferCommands: false,
-      serverSelectionTimeoutMS: 2500,
+      serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 5000,
     };
 
-    cached!.promise = mongoose.connect(MONGODB_URI, opts).then((m) => m);
+    cached!.promise = mongoose.connect(rawUri, opts).then((m) => m);
   }
 
   try {
     cached!.conn = await cached!.promise;
-    return { isConnected: true, usingFallback: false };
-  } catch (e) {
-    console.warn('MongoDB connection error, switching to persistent local file store fallback:', e);
+    return { isConnected: true, usingFallback: false, configured: true, errorCode: null };
+  } catch (e: unknown) {
+    const err = e as { name?: string; code?: string | number; message?: string };
+    const safeCode = err?.name || (err?.code ? String(err.code) : 'MongoConnectionError');
+    console.warn('MongoDB connection error, falling back:', safeCode);
+    cached!.conn = null;
     cached!.promise = null;
-    return { isConnected: false, usingFallback: true };
+    return { isConnected: false, usingFallback: true, configured: true, errorCode: safeCode };
   }
 }
 
@@ -72,10 +82,10 @@ export function computeVersionHash(generatedJSON: unknown, theme = 'slate'): str
     .digest('hex');
 }
 
-// Local File Store Fallback for zero-config persistence with automatic EROFS /tmp fallback
+// Local File Store Fallback for zero-config persistence with automatic VERCEL / EROFS /tmp fallback
 const PRIMARY_DATA_DIR = path.join(process.cwd(), '.data');
 const TMP_DATA_DIR = path.join(os.tmpdir(), '.data');
-let activeDataDir = PRIMARY_DATA_DIR;
+let activeDataDir = process.env.VERCEL ? TMP_DATA_DIR : PRIMARY_DATA_DIR;
 let warnedReadOnlyFs = false;
 
 function isReadOnlyError(err: unknown): boolean {
@@ -312,12 +322,21 @@ export const localStore = {
     writeJsonArray(PROPOSALS_FILE, filtered);
     return true;
   },
+
+  deleteAllByUserId: (userId: string): void => {
+    const all = readJsonArray<StoredProposalRecord>(PROPOSALS_FILE);
+    writeJsonArray(
+      PROPOSALS_FILE,
+      all.filter((p) => p.userId !== userId)
+    );
+  },
 };
 
 export interface StoredUserRecord {
   _id: string;
+  userId: string;
+  clerkId?: string;
   email: string;
-  passwordHash: string;
   name: string;
   plan: UserPlan;
   monthlyGenerationsUsed: number;
@@ -339,22 +358,44 @@ export const localUserStore = {
 
   findById: (id: string): StoredUserRecord | null => {
     const users = readJsonArray<StoredUserRecord>(USERS_FILE);
-    return users.find((u) => u._id === id) || null;
+    return (
+      users.find((u) => u.userId === id || u.clerkId === id || u._id === id) || null
+    );
   },
 
-  create: (input: {
+  upsertBillingUser: (input: {
+    userId: string;
     email: string;
-    passwordHash: string;
     name: string;
     plan?: UserPlan;
     quotaResetAt?: string;
   }): StoredUserRecord => {
     const users = readJsonArray<StoredUserRecord>(USERS_FILE);
+    const idx = users.findIndex(
+      (u) => u.userId === input.userId || u.clerkId === input.userId || u._id === input.userId
+    );
     const now = new Date().toISOString();
+
+    if (idx >= 0) {
+      const existing = users[idx];
+      const updated: StoredUserRecord = {
+        ...existing,
+        userId: input.userId,
+        clerkId: input.userId,
+        email: input.email ? input.email.trim().toLowerCase() : existing.email,
+        name: input.name ? input.name.trim() : existing.name,
+        updatedAt: now,
+      };
+      users[idx] = updated;
+      writeJsonArray(USERS_FILE, users);
+      return updated;
+    }
+
     const record: StoredUserRecord = {
-      _id: `usr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      _id: input.userId,
+      userId: input.userId,
+      clerkId: input.userId,
       email: input.email.trim().toLowerCase(),
-      passwordHash: input.passwordHash,
       name: input.name.trim(),
       plan: input.plan || 'free',
       monthlyGenerationsUsed: 0,
@@ -372,7 +413,7 @@ export const localUserStore = {
     patch: Partial<Omit<StoredUserRecord, '_id' | 'createdAt'>>
   ): StoredUserRecord | null => {
     const users = readJsonArray<StoredUserRecord>(USERS_FILE);
-    const idx = users.findIndex((u) => u._id === id);
+    const idx = users.findIndex((u) => u.userId === id || u.clerkId === id || u._id === id);
     if (idx < 0) return null;
     const updated: StoredUserRecord = {
       ...users[idx],
@@ -382,6 +423,14 @@ export const localUserStore = {
     users[idx] = updated;
     writeJsonArray(USERS_FILE, users);
     return updated;
+  },
+
+  deleteByUserId: (userId: string): void => {
+    const users = readJsonArray<StoredUserRecord>(USERS_FILE);
+    writeJsonArray(
+      USERS_FILE,
+      users.filter((u) => u.userId !== userId && u.clerkId !== userId && u._id !== userId)
+    );
   },
 };
 
@@ -412,6 +461,14 @@ export const localAiUsageStore = {
     logs.unshift(record);
     writeJsonArray(AI_USAGE_FILE, logs.slice(0, 500));
     return record;
+  },
+
+  deleteAllByUserId: (userId: string): void => {
+    const logs = readJsonArray<StoredAiUsageRecord>(AI_USAGE_FILE);
+    writeJsonArray(
+      AI_USAGE_FILE,
+      logs.filter((l) => l.userId !== userId)
+    );
   },
 };
 
@@ -469,6 +526,14 @@ export const localAgencyProfileStore = {
     }
     writeJsonArray(AGENCY_PROFILES_FILE, profiles);
     return record;
+  },
+
+  deleteByUserId: (userId: string): void => {
+    const profiles = readJsonArray<StoredAgencyProfileRecord>(AGENCY_PROFILES_FILE);
+    writeJsonArray(
+      AGENCY_PROFILES_FILE,
+      profiles.filter((p) => p.userId !== userId)
+    );
   },
 };
 
@@ -537,6 +602,14 @@ export const localServiceBlockStore = {
     if (next.length === blocks.length) return false;
     writeJsonArray(SERVICE_BLOCKS_FILE, next);
     return true;
+  },
+
+  deleteAllByUserId: (userId: string): void => {
+    const blocks = readJsonArray<StoredServiceBlockRecord>(SERVICE_BLOCKS_FILE);
+    writeJsonArray(
+      SERVICE_BLOCKS_FILE,
+      blocks.filter((b) => b.userId !== userId)
+    );
   },
 };
 

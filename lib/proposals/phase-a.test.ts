@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { hasDisallowedApprovedMutation } from './public-helpers';
 import { isPreviewBot } from './bot-filter';
 import { computePipelineMetrics } from './pipeline';
-import { signPasswordResetToken, verifyPasswordResetToken } from '@/lib/auth/reset-token';
 import { isDisposableEmail } from '@/lib/security/disposable-email';
 import { isPrivateOrReservedIp, resolveRedirectTargetUrl } from '@/lib/agency/autofill';
 
@@ -39,21 +38,6 @@ describe('isPreviewBot', () => {
       'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1';
     expect(isPreviewBot(mobileChrome)).toBe(false);
     expect(isPreviewBot(iphoneSafari)).toBe(false);
-  });
-});
-
-describe('Password reset token', () => {
-  it('verifies valid token and invalidates automatically when passwordHash changes', async () => {
-    const oldHash = '$2b$10$abcdefghijklmnopqrstuv';
-    const newHash = '$2b$10$zzzzzzzzzzzzzzzzzzzzzz';
-
-    const token = await signPasswordResetToken({ userId: 'usr_123', passwordHash: oldHash });
-    const verified = await verifyPasswordResetToken(token);
-
-    expect(verified).not.toBeNull();
-    expect(verified?.userId).toBe('usr_123');
-    expect(verified?.pwdPrefix).toBe(oldHash.slice(0, 12));
-    expect(verified?.pwdPrefix === newHash.slice(0, 12)).toBe(false);
   });
 });
 

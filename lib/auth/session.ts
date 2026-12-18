@@ -1,35 +1,49 @@
-import { SignJWT } from 'jose';
-import { cookies } from 'next/headers';
+import { auth, currentUser } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
-import {
-  SESSION_COOKIE_NAME,
-  getAuthSecretKey,
-  verifySessionToken,
-  type SessionPayload,
-} from '@/lib/auth/edge-jwt';
+import { getOrCreateBillingUser } from '@/lib/auth/user-service';
+import type { UserPlan } from '@/lib/security/quotas';
 
-export { SESSION_COOKIE_NAME, verifySessionToken, type SessionPayload };
+export interface SessionPayload {
+  userId: string;
+  email: string;
+  name: string;
+  plan: UserPlan;
+}
 
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+/**
+ * Non-throwing session reader for public routes (e.g. /p/[slug] owner preview).
+ */
+export async function getOptionalSession(): Promise<SessionPayload | null> {
+  try {
+    const { userId } = await auth();
+    if (!userId) return null;
 
-export async function signSessionToken(payload: SessionPayload): Promise<string> {
-  return new SignJWT({
-    email: payload.email,
-    name: payload.name,
-    plan: payload.plan,
-  })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setSubject(payload.userId)
-    .setIssuedAt()
-    .setExpirationTime(`${SESSION_TTL_SECONDS}s`)
-    .sign(getAuthSecretKey());
+    let email = '';
+    let name = '';
+    try {
+      const user = await currentUser();
+      email = user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || '';
+      name =
+        user?.fullName ||
+        [user?.firstName, user?.lastName].filter(Boolean).join(' ') ||
+        email;
+    } catch {
+      // Ignore if currentUser() is unavailable in edge/static context
+    }
+
+    return {
+      userId,
+      email,
+      name,
+      plan: 'free',
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function getSession(): Promise<SessionPayload | null> {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  if (!token) return null;
-  return verifySessionToken(token);
+  return getOptionalSession();
 }
 
 export type RequireAuthResult =
@@ -37,8 +51,43 @@ export type RequireAuthResult =
   | { session: null; errorResponse: NextResponse };
 
 export async function requireAuth(): Promise<RequireAuthResult> {
-  const session = await getSession();
-  if (!session) {
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      return {
+        session: null,
+        errorResponse: NextResponse.json(
+          { error: 'Unauthorized. Please sign in to continue.' },
+          { status: 401 }
+        ),
+      };
+    }
+
+    let email = '';
+    let name = '';
+    try {
+      const user = await currentUser();
+      email = user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || '';
+      name =
+        user?.fullName ||
+        [user?.firstName, user?.lastName].filter(Boolean).join(' ') ||
+        email;
+    } catch {
+      // Proceed with userId even if Clerk profile fetch fails transiently
+    }
+
+    const billingUser = await getOrCreateBillingUser(userId, email, name);
+
+    return {
+      session: {
+        userId,
+        email: billingUser.email || email,
+        name: billingUser.name || name,
+        plan: billingUser.plan,
+      },
+      errorResponse: null,
+    };
+  } catch {
     return {
       session: null,
       errorResponse: NextResponse.json(
@@ -47,25 +96,4 @@ export async function requireAuth(): Promise<RequireAuthResult> {
       ),
     };
   }
-  return { session, errorResponse: null };
-}
-
-export function attachSessionCookie(res: NextResponse, token: string): void {
-  res.cookies.set(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
-    maxAge: SESSION_TTL_SECONDS,
-  });
-}
-
-export function clearSessionCookie(res: NextResponse): void {
-  res.cookies.set(SESSION_COOKIE_NAME, '', {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
-    maxAge: 0,
-  });
 }

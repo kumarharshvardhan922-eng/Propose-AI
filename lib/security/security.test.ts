@@ -2,12 +2,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { escapeHtml, isAllowedPuppeteerUrl } from './sanitize';
 import { checkRateLimit, resetInMemoryRateLimits } from './rate-limit';
 import { evaluateQuota } from './quotas';
 import { verifyLemonSqueezySignature, mapLemonSqueezyVariantToPlan } from './webhook';
-import { localStore } from '@/lib/db/connect';
+import { DatabaseConnectionError, getOrCreateBillingUser } from '@/lib/auth/user-service';
+import { localStore, localUserStore } from '@/lib/db/connect';
 
 describe('escapeHtml & SSRF URL guard', () => {
   it('escapes <script>, onerror=, javascript:, and HTML attribute breakouts', () => {
@@ -57,6 +58,62 @@ describe('checkRateLimit', () => {
     expect(blocked.allowed).toBe(false);
     expect(blocked.remaining).toBe(0);
     expect(blocked.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+  });
+
+  it('fails open to in-memory limiter when Upstash fetch rejects', async () => {
+    const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const prevToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+    process.env.UPSTASH_REDIS_REST_URL = 'https://mock-upstash.upstash.io';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_token';
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('Network timeout'));
+
+    try {
+      const res = await checkRateLimit({ key: 'test:upstash-fallback', limit: 3, windowMs: 60_000 });
+      expect(res.allowed).toBe(true);
+      expect(res.remaining).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+      else process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      else process.env.UPSTASH_REDIS_REST_TOKEN = prevToken;
+    }
+  });
+});
+
+describe('Clerk billing user sync', () => {
+  it('upserts and retrieves billing user by Clerk userId in local store', async () => {
+    const usersFile = path.join(process.cwd(), '.data', 'users.json');
+    const tmpFile = path.join(os.tmpdir(), '.data', 'users.json');
+    const existed = fs.existsSync(usersFile);
+    const snapshot = existed ? fs.readFileSync(usersFile, 'utf-8') : null;
+
+    try {
+      const profile = await getOrCreateBillingUser(
+        'user_clerk_test_1',
+        'founder@agency.dev',
+        'Founder'
+      );
+      expect(profile.userId).toBe('user_clerk_test_1');
+      expect(profile.plan).toBe('free');
+      expect(profile.quota.limit).toBe(3);
+
+      const found = localUserStore.findById('user_clerk_test_1');
+      expect(found?.email).toBe('founder@agency.dev');
+      expect(new DatabaseConnectionError('test').code).toBe('DB_CONNECTION_ERROR');
+    } finally {
+      if (snapshot !== null) {
+        fs.writeFileSync(usersFile, snapshot, 'utf-8');
+      } else if (fs.existsSync(usersFile)) {
+        fs.unlinkSync(usersFile);
+      }
+      if (fs.existsSync(tmpFile)) {
+        fs.unlinkSync(tmpFile);
+      }
+    }
   });
 });
 

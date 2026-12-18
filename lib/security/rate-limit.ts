@@ -45,15 +45,26 @@ function checkInMemoryRateLimit(config: RateLimitConfig): RateLimitResult {
   };
 }
 
-async function checkUpstashRateLimit(config: RateLimitConfig): Promise<RateLimitResult | null> {
-  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+function stripSurroundingQuotes(val?: string): string | undefined {
+  if (!val) return undefined;
+  return val.trim().replace(/^["']|["']$/g, '').trim();
+}
+
+export async function checkUpstashRateLimit(
+  config: RateLimitConfig
+): Promise<RateLimitResult | null> {
+  const url = stripSurroundingQuotes(process.env.UPSTASH_REDIS_REST_URL);
+  const token = stripSurroundingQuotes(process.env.UPSTASH_REDIS_REST_TOKEN);
   if (!url || !token) return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
 
   try {
     const redisKey = `rl:${config.key}`;
     const res = await fetch(`${url}/pipeline`, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -65,7 +76,10 @@ async function checkUpstashRateLimit(config: RateLimitConfig): Promise<RateLimit
       ]),
     });
 
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn('[RATE_LIMIT_UPSTASH_FALLBACK]', { status: res.status });
+      return null;
+    }
     const data = (await res.json()) as Array<{ result?: number }>;
     const count = Number(data?.[0]?.result ?? 1);
     const pttl = Math.max(1000, Number(data?.[2]?.result ?? config.windowMs));
@@ -85,8 +99,14 @@ async function checkUpstashRateLimit(config: RateLimitConfig): Promise<RateLimit
       remaining: Math.max(0, config.limit - count),
       retryAfterSeconds: 0,
     };
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[RATE_LIMIT_UPSTASH_FALLBACK]',
+      err instanceof Error ? err.message : 'Upstash request failed'
+    );
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
