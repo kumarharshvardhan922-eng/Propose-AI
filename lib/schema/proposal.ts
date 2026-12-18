@@ -11,8 +11,10 @@ export const LineItemSchema = z.object({
   title: z.string().describe('Name of the work item or service module'),
   description: z.string().describe('Detailed technical or creative description of what is included'),
   quantity: z.number().default(1),
-  unitRate: z.number().describe('Price per unit in USD'),
-  total: z.number().describe('Total price for this line item in USD'),
+  unitRate: z.number().describe('Price per unit'),
+  total: z.number().describe('Total price for this line item'),
+  optional: z.boolean().optional().describe('Whether this line item is an optional add-on'),
+  selected: z.boolean().optional().describe('Whether an optional line item is currently selected'),
 });
 
 export const PaymentScheduleSchema = z.object({
@@ -44,10 +46,13 @@ export const ProposalSchema = z.object({
   lineItems: z.array(LineItemSchema).describe('Itemized breakdown of services and components'),
   
   pricingSummary: z.object({
-    subtotal: z.number().describe('Sum of all line items before discounts/tax'),
-    discount: z.number().default(0).describe('Applied discount in USD if any'),
+    subtotal: z.number().describe('Sum of all active line items before discounts/tax'),
+    discount: z.number().default(0).describe('Applied discount if any'),
     tax: z.number().default(0).describe('Estimated taxes if applicable'),
-    totalCost: z.number().describe('Final total budget in USD'),
+    taxRatePercent: z.number().default(0).optional().describe('Tax rate percentage (e.g. 0 or 18 for GST)'),
+    taxLabel: z.string().default('Tax').optional().describe('Display label for tax (e.g. GST, VAT, Tax)'),
+    taxAmount: z.number().default(0).optional().describe('Calculated tax amount'),
+    totalCost: z.number().describe('Final total budget'),
     currency: z.string().default('USD').describe('Currency code, default USD ($)'),
     paymentSchedule: z.array(PaymentScheduleSchema).describe('Milestone-based payment breakdown totaling 100%'),
   }),

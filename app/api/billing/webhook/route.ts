@@ -1,57 +1,97 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
-import { connectToDatabase } from '@/lib/db/connect';
+import { connectToDatabase, localUserStore } from '@/lib/db/connect';
 import { User } from '@/lib/db/models/User';
+import {
+  mapLemonSqueezyVariantToPlan,
+  verifyLemonSqueezySignature,
+} from '@/lib/security/webhook';
 
 export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.text();
-    const secret = process.env.LEMON_SQUEEZY_WEBHOOK_SECRET;
+    const secret = process.env.LEMON_SQUEEZY_WEBHOOK_SECRET?.trim();
     const signature = req.headers.get('x-signature');
 
-    // If webhook secret configured, verify HMAC signature
-    if (secret && signature) {
-      const hmac = crypto.createHmac('sha256', secret);
-      const digest = Buffer.from(hmac.update(rawBody).digest('hex'), 'utf8');
-      const signatureBuffer = Buffer.from(signature, 'utf8');
-
-      if (!crypto.timingSafeEqual(digest, signatureBuffer)) {
+    if (!secret) {
+      if (process.env.NODE_ENV === 'production') {
+        console.error('[LemonSqueezy Webhook] LEMON_SQUEEZY_WEBHOOK_SECRET is not configured.');
+        return NextResponse.json(
+          { error: 'Webhook secret is not configured.' },
+          { status: 500 }
+        );
+      }
+    } else {
+      const isValid = verifyLemonSqueezySignature(rawBody, signature, secret);
+      if (!isValid) {
         return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
       }
     }
 
     const payload = JSON.parse(rawBody);
-    const eventName = payload.meta?.event_name || payload.event;
+    const eventName: string = payload.meta?.event_name || payload.event || '';
     const customData = payload.meta?.custom_data || {};
-    const userEmail = customData.user_email || payload.data?.attributes?.user_email;
+    const userId: string | undefined = customData.user_id;
+    const userEmail: string | undefined =
+      customData.user_email || payload.data?.attributes?.user_email;
 
-    console.log(`[LemonSqueezy Webhook] Event: ${eventName}, User: ${userEmail}`);
+    const variantName: string | undefined = payload.data?.attributes?.variant_name;
+    const customPlan: string | undefined = customData.plan;
+    const customerId: string | undefined = payload.data?.attributes?.customer_id?.toString();
+    const subscriptionId: string | undefined = payload.data?.id?.toString();
 
-    if (userEmail) {
-      const dbStatus = await connectToDatabase();
+    const dbStatus = await connectToDatabase();
+
+    const isActivationEvent =
+      eventName === 'subscription_created' ||
+      eventName === 'subscription_updated' ||
+      eventName === 'order_created';
+    const isDeactivationEvent =
+      eventName === 'subscription_cancelled' || eventName === 'subscription_expired';
+
+    if (isActivationEvent || isDeactivationEvent) {
+      const nextPlan = isDeactivationEvent
+        ? 'free'
+        : mapLemonSqueezyVariantToPlan(variantName, customPlan);
+
       if (dbStatus.isConnected) {
-        if (eventName === 'subscription_created' || eventName === 'order_created') {
+        const filter = userId
+          ? { _id: userId }
+          : userEmail
+          ? { email: userEmail.toLowerCase() }
+          : null;
+
+        if (filter) {
           await User.findOneAndUpdate(
-            { email: userEmail },
+            filter,
             {
-              subscriptionTier: 'pro',
-              lemonSqueezyCustomerId: payload.data?.attributes?.customer_id?.toString(),
-              lemonSqueezySubscriptionId: payload.data?.id?.toString(),
+              plan: nextPlan,
+              ...(customerId ? { lemonSqueezyCustomerId: customerId } : {}),
+              ...(subscriptionId ? { lemonSqueezySubscriptionId: subscriptionId } : {}),
             },
-            { upsert: true, new: true }
+            { new: true }
           );
-        } else if (eventName === 'subscription_cancelled' || eventName === 'subscription_expired') {
-          await User.findOneAndUpdate(
-            { email: userEmail },
-            { subscriptionTier: 'free' }
-          );
+        }
+      } else {
+        const target = userId
+          ? localUserStore.findById(userId)
+          : userEmail
+          ? localUserStore.findByEmail(userEmail)
+          : null;
+
+        if (target) {
+          localUserStore.updateById(target._id, {
+            plan: nextPlan,
+            ...(customerId ? { lemonSqueezyCustomerId: customerId } : {}),
+            ...(subscriptionId ? { lemonSqueezySubscriptionId: subscriptionId } : {}),
+          });
         }
       }
     }
 
     return NextResponse.json({ received: true });
-  } catch (error: any) {
-    console.error('Webhook processing error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error) {
+    const safeMessage = error instanceof Error ? error.message : 'Webhook processing failed.';
+    console.error('Webhook processing error:', safeMessage);
+    return NextResponse.json({ error: safeMessage }, { status: 500 });
   }
 }

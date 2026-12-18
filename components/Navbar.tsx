@@ -1,59 +1,86 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   FileText,
   Sparkles,
   Key,
   CreditCard,
-  PlusCircle,
   LayoutDashboard,
   Crown,
   Menu,
   X,
+  LogOut,
+  LogIn,
+  UserPlus,
+  Building2,
 } from 'lucide-react';
 import ApiKeyModal from './ApiKeyModal';
 import LemonSqueezyModal from './LemonSqueezyModal';
 
+interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  plan: 'free' | 'starter' | 'agency' | 'scale';
+  quota?: {
+    remaining: number;
+    limit: number;
+  };
+}
+
 export default function Navbar() {
   const pathname = usePathname();
+  const router = useRouter();
   const [isApiKeyOpen, setIsApiKeyOpen] = useState(false);
   const [isLemonOpen, setIsLemonOpen] = useState(false);
-  const [userTier, setUserTier] = useState<'free' | 'pro'>('free');
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  useEffect(() => {
-    const tier = (localStorage.getItem('user_tier') as 'free' | 'pro') || 'free';
-    setUserTier(tier);
-
-    const handleStorage = () => {
-      const updated = (localStorage.getItem('user_tier') as 'free' | 'pro') || 'free';
-      setUserTier(updated);
-    };
-
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+  const loadSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (!res.ok) {
+        setUser(null);
+        return;
+      }
+      const data = await res.json();
+      setUser(data.user || null);
+    } catch {
+      setUser(null);
+    }
   }, []);
 
-  const toggleTier = () => {
-    const newTier = userTier === 'free' ? 'pro' : 'free';
-    setUserTier(newTier);
-    localStorage.setItem('user_tier', newTier);
+  useEffect(() => {
+    void loadSession();
+    const onAuthChanged = () => void loadSession();
+    window.addEventListener('auth-changed', onAuthChanged);
+    return () => window.removeEventListener('auth-changed', onAuthChanged);
+  }, [loadSession, pathname]);
+
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    setUser(null);
+    window.dispatchEvent(new Event('auth-changed'));
+    router.push('/');
+    router.refresh();
   };
 
   const navLinks = [
     { name: 'Studio', href: '/studio', icon: Sparkles },
     { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+    { name: 'Agency Brain', href: '/agency', icon: Building2 },
     { name: 'Pricing', href: '/pricing', icon: CreditCard },
   ];
+
+  const userPlan = user?.plan || 'free';
 
   return (
     <>
       <header className="sticky top-0 z-40 w-full border-b border-slate-200/80 bg-white/80 backdrop-blur-md shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          
           {/* Logo */}
           <div className="flex items-center gap-6">
             <Link href="/" className="flex items-center gap-2.5 group">
@@ -91,48 +118,78 @@ export default function Navbar() {
           </div>
 
           {/* Right actions */}
-          <div className="hidden sm:flex items-center gap-3">
-            {/* Status / Plan Badge */}
-            <button
-              onClick={toggleTier}
-              title="Click to toggle between Free and Pro test state"
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition border ${
-                userTier === 'pro'
-                  ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                  : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
-              }`}
-            >
-              <Crown className={`w-3.5 h-3.5 ${userTier === 'pro' ? 'text-amber-500 fill-amber-500' : 'text-slate-500'}`} />
-              <span className="capitalize">{userTier} Tier</span>
-            </button>
+          <div className="hidden sm:flex items-center gap-2.5">
+            {user ? (
+              <>
+                <span
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                    userPlan !== 'free'
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                      : 'bg-slate-100 text-slate-700 border-slate-300'
+                  }`}
+                  title={
+                    user.quota
+                      ? `${user.quota.remaining} of ${user.quota.limit} monthly generations left`
+                      : undefined
+                  }
+                >
+                  <Crown
+                    className={`w-3.5 h-3.5 ${
+                      userPlan !== 'free' ? 'text-amber-500 fill-amber-500' : 'text-slate-500'
+                    }`}
+                  />
+                  <span className="capitalize">{userPlan}</span>
+                </span>
 
-            {/* API Key Modal Button */}
-            <button
-              onClick={() => setIsApiKeyOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 shadow-xs transition"
-              title="Configure OpenAI API Key"
-            >
-              <Key className="w-3.5 h-3.5 text-blue-600" />
-              <span>API Key</span>
-            </button>
+                <button
+                  onClick={() => setIsApiKeyOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 shadow-xs transition"
+                  title="Configure OpenAI API Key"
+                >
+                  <Key className="w-3.5 h-3.5 text-blue-600" />
+                  <span>API Key</span>
+                </button>
 
-            {/* Pro Upgrade / Checkout Button */}
-            {userTier === 'free' ? (
-              <button
-                onClick={() => setIsLemonOpen(true)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md shadow-blue-500/20 transition"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Upgrade $19/mo</span>
-              </button>
+                {userPlan === 'free' && (
+                  <button
+                    onClick={() => setIsLemonOpen(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md shadow-blue-500/20 transition"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Upgrade</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+                  <span className="text-xs font-semibold text-slate-700 max-w-[120px] truncate">
+                    {user.name}
+                  </span>
+                  <button
+                    onClick={handleLogout}
+                    title="Sign out"
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition"
+                  >
+                    <LogOut className="w-4 h-4" />
+                  </button>
+                </div>
+              </>
             ) : (
-              <Link
-                href="/studio"
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition"
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                <span>New Proposal</span>
-              </Link>
+              <>
+                <Link
+                  href="/login"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign In</span>
+                </Link>
+                <Link
+                  href="/signup"
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md shadow-blue-500/20 transition"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Start Free</span>
+                </Link>
+              </>
             )}
           </div>
 
@@ -145,7 +202,6 @@ export default function Navbar() {
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
-
         </div>
 
         {/* Mobile menu dropdown */}
@@ -168,25 +224,46 @@ export default function Navbar() {
               })}
             </div>
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
-              <button
-                onClick={() => {
-                  setIsApiKeyOpen(true);
-                  setMobileMenuOpen(false);
-                }}
-                className="text-xs text-slate-700 flex items-center gap-1.5"
-              >
-                <Key className="w-3.5 h-3.5 text-blue-600" />
-                <span>Configure OpenAI Key</span>
-              </button>
-              <button
-                onClick={() => {
-                  setIsLemonOpen(true);
-                  setMobileMenuOpen(false);
-                }}
-                className="text-xs font-bold text-blue-600"
-              >
-                Upgrade to Pro
-              </button>
+              {user ? (
+                <>
+                  <button
+                    onClick={() => {
+                      setIsApiKeyOpen(true);
+                      setMobileMenuOpen(false);
+                    }}
+                    className="text-xs text-slate-700 flex items-center gap-1.5"
+                  >
+                    <Key className="w-3.5 h-3.5 text-blue-600" />
+                    <span>API Key</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void handleLogout();
+                    }}
+                    className="text-xs font-bold text-red-600"
+                  >
+                    Sign Out
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link
+                    href="/login"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="text-xs font-semibold text-slate-700"
+                  >
+                    Sign In
+                  </Link>
+                  <Link
+                    href="/signup"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="text-xs font-bold text-blue-600"
+                  >
+                    Start Free
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -197,7 +274,7 @@ export default function Navbar() {
       <LemonSqueezyModal
         isOpen={isLemonOpen}
         onClose={() => setIsLemonOpen(false)}
-        onSuccess={() => setUserTier('pro')}
+        onSuccess={() => void loadSession()}
       />
     </>
   );
